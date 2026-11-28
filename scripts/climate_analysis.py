@@ -52,6 +52,14 @@ def coarse4(x):
     return x.reshape(*x.shape[:-2], H // 4, 4, W // 4, 4).mean((-3, -1))
 
 
+def _detrend(x):
+    """Remove a least-squares linear trend along axis 0."""
+    t = np.arange(len(x), dtype=np.float64)
+    t = t - t.mean()
+    b = np.tensordot(t, x, axes=(0, 0)) / (t @ t)
+    return x - t[:, None, None] * b[None]
+
+
 def years_slice(z, y0, y1):
     yrs = list(z["years"])
     i0, i1 = yrs.index(y0), yrs.index(y1) + 1
@@ -207,13 +215,13 @@ def main():
     fig.savefig(out / "precip_spectrum.png"); plt.close(fig)
 
     # 7. Hovmoller of daily 10S-10N precipitation, 2012 (McGibbon Fig 4)
-    yrs = list(e3["years"]); iy = yrs.index(2012)
+    yrs = list(e3["years"]); hyear = 2012 if 2012 in yrs else 2008; iy = yrs.index(hyear)
     fig, axs = plt.subplots(1, 1 + len(runs), figsize=(3.3 * (1 + len(runs)), 5), sharey=True)
     for ax, (lab, z) in zip(axs, [("E3SM", e3)] + [(m, runs[m][0]) for m in runs]):
         hv = z["daily_eq_precip"][365 * iy: 365 * (iy + 1)]
         ax.pcolormesh(lon, np.arange(len(hv)), hv, cmap="Blues", vmin=0, vmax=25, shading="auto")
         ax.set_title(lab, fontsize=10); ax.set_xlabel("longitude")
-    axs[0].set_ylabel("day of 2012"); axs[0].invert_yaxis()
+    axs[0].set_ylabel(f"day of {hyear}"); axs[0].invert_yaxis()
     fig.savefig(out / "hovmoller.png"); plt.close(fig)
 
     # 8. annual global means: near-surface and stratospheric T, total water path, strat water; CRPS & rank
@@ -257,12 +265,13 @@ def main():
         nino = (ts[:, box]).mean(-1)
         clim_ = np.array([nino[k::12].mean() for k in range(12)])
         idx = nino - np.tile(clim_, len(nino) // 12)
+        idx = idx - np.polyval(np.polyfit(np.arange(len(idx)), idx, 1), np.arange(len(idx)))
         idx = idx / idx.std()
         outr = {}
         for v, i in (("precip", ipr), ("U_7", iu7)):
             f = mon[:, i].astype(np.float64)
             fc = np.array([f[k::12].mean(0) for k in range(12)])
-            an = f - np.tile(fc, (len(f) // 12, 1, 1))
+            an = _detrend(f - np.tile(fc, (len(f) // 12, 1, 1)))
             outr[v] = np.tensordot(idx, an, axes=(0, 0)) / len(idx) * (86400 if v == "precip" else 1)
         return outr
     rE = enso_reg(ref_m)
@@ -405,7 +414,7 @@ def main():
     def mstd(mon, i):
         f = mon[:, i].astype(np.float64)
         fc = np.array([f[k::12].mean(0) for k in range(12)])
-        return (f - np.tile(fc, (len(f) // 12, 1, 1))).std(0)
+        return _detrend(f - np.tile(fc, (len(f) // 12, 1, 1))).std(0)
     summ["monthly_std_ratio"] = {}
     for v in ("surface_precipitation_rate", "T_7", "U_3", "PS", "T_0"):
         i = names.index(v)

@@ -32,7 +32,7 @@ def main():
     M = s["models"]
     parts = [f"""<h1>Evaluation against E3SM: the leading candidates</h1>
 <p class="lede">The analyses of the Ai2 Climate Emulator papers, applied to v8, v9-fix and v9-fix with the top-level small-scale
-damping. Free runs cover {s['period']} (2000–2009 training years, 2010 used to choose checkpoints, 2011–2015 never seen),
+damping. Free runs cover {s['period']}, the decade in which every candidate holds a realistic climate (see <a href='#stability'>stability</a>; the blind years 2011–2015 are used for forecasts),
 {', '.join(f'{m}: {n} noise seeds' for m, n in s['seeds'].items())}, all with true forcings, prescribed ocean temperature,
 the correctors, patch jitter and the seam filter. E3SM and every model are processed by the same code
 (<code>scripts/climate_run.py</code>, <code>scripts/climate_analysis.py</code>). Sources: Duncan et al. (2024, ACE on E3SMv2,
@@ -80,7 +80,7 @@ setup does not have (a slab or dynamic ocean, CO₂ forcing), the closest equiva
                  + ", ".join(f"{m} keeps {v:.0%} of E3SM's power at total wavenumbers ≥ 100" for m, v in s["precip_spectrum_ratio_l100"].items())
                  + ".</p>" + img("precip_spectrum.png", "precipitation spectrum")
                  + "<p><b>Tropical precipitation in time</b> (McGibbon et al. Fig. 4): daily precipitation averaged over "
-                   "10°S–10°N through 2012 (a blind year).</p>" + img("hovmoller.png", "precipitation Hovmoller")
+                   "10°S–10°N through 2008 (the last full year before any candidate drifts).</p>" + img("hovmoller.png", "precipitation Hovmoller")
                  + "<p><b>Moisture budget</b> (Duncan et al.): global time-mean precipitation and evaporation (LHFLX/L<sub>v</sub>), "
                    "and the RMSE of the P − E map against E3SM.</p>"
                  + _table(["source", "P (mm/day)", "E (mm/day)", "P − E map RMSE vs E3SM (mm/day)"],
@@ -164,13 +164,48 @@ setup does not have (a slab or dynamic ocean, CO₂ forcing), the closest equiva
                        "deviation for ACE2-EAMv3.</p>" + img("gfmip_reconstruction.png", "historical reconstruction"))
     st = s.get("stability")
     if st:
-        rows = [[m, str(v.get("T_7", {}).get("years")), f(v.get("T_7", {}).get("first10")), f(v.get("T_7", {}).get("last10")),
-                 f(v.get("T_7", {}).get("trend_per_century"), "{:+.2f}"), f(v.get("T_0", {}).get("trend_per_century"), "{:+.2f}"), v.get("blow")]
-                for m, v in st.items()]
-        parts.append("<h2 id='stability'>Long-term stability</h2>"
-                     "<p>(McGibbon et al. Fig. 11.) 100-year runs repeating 2010's forcing. A stable emulator holds a "
-                     "steady climate; the dashed line is E3SM's 2010.</p>" + img("stability.png", "100-year stability")
-                     + _table(["model", "years", "T_7 first 10 y (K)", "T_7 last 10 y", "T_7 trend (K/century)", "T_0 trend", "blow-up"], rows))
+        rep = st.get("repeat", {})
+        rows = [[m, str(v["years_run"]), f(v["T_7_first5"], "{:.1f}"), str(v["departs_2K_year"]), f(v["T_7_last"], "{:.1f}")] for m, v in rep.items()]
+        fr = st.get("free16", {})
+        rows2 = [[m] + [f"{x:+.1f}" for x in v["T_3_err_by_year"]] for m, v in fr.items()]
+        yrs = next(iter(fr.values()))["years"] if fr else []
+        parts.append("<h2 id='stability'>Long-term stability: none of the candidates holds past 10–13 years</h2>"
+                     "<p>(McGibbon et al. Fig. 11.) Runs repeating 2010's forcing (stopped once the outcome was clear; annual "
+                     "means from the run logs), and the 2000–2015 free runs year by year. Every candidate is realistic for "
+                     "its first decade, then runs away into a hot state, about 40 K too warm near the surface, where it stays "
+                     "for decades (v9-fix + top damping produced NaNs in year 30). The improvements of v9 and of the damping "
+                     "delay the departure by two to three years; they do not remove it. Under a repeating climatological SST "
+                     "(the GFMIP control below) v9-fix departs after 8 years. This is the main open problem for v10.</p>"
+                     + img("stability.png", "stability")
+                     + _table(["model", "years run", "T_7, first 5 years (K)", "year T_7 first departs by > 2 K", "T_7 at the end (K)"], rows)
+                     + ("<p>Global T_3 error (K) by year of the 2000–2015 free runs (seed 0):</p>"
+                        + _table(["model"] + [str(y) for y in yrs], rows2) if rows2 else ""))
+    # scorecard
+    tm = s["time_mean_rmse"]
+    def best(vals, low=True):
+        ks = [k for k in vals if vals[k] is not None]
+        return min(ks, key=lambda k: vals[k]) if low else max(ks, key=lambda k: vals[k])
+    card = []
+    for lab, vals, low in (
+            ("time-mean RMSE, T_3 (K)", {m: tm["T_3"][m]["rmse"] for m in M}, True),
+            ("time-mean RMSE, precipitation (mm/day)", {m: tm["surface_precipitation_rate"][m]["rmse"] * 86400 for m in M}, True),
+            ("time-mean RMSE, net TOA radiation (W/m²)", {m: tm["net_TOA_down"][m]["rmse"] for m in M}, True),
+            ("zonal-mean T profile, mass-weighted RMSE (K)", s["zonal_T"], True),
+            ("ENSO precipitation regression, pattern corr", {m: s["enso"][m]["precip"]["corr"] for m in M}, False),
+            ("MJO lag correlation, pattern corr", {m: s["mjo"][m]["pattern_corr"] for m in M}, False),
+            ("monthly variability ratio, T_0 (1 = right)", {m: abs(s["monthly_std_ratio"][m]["T_0"] - 1) for m in M}, True),
+            ("annual near-surface T: correlation with E3SM", {m: s["annual"]["T_7"][m]["corr"] for m in M}, False),
+            ("tropical cyclone count, |log ratio| to E3SM", {m: abs(__import__('math').log(s["tc"][m]["per_year"] / s["tc"]["E3SM"]["per_year"])) for m in M}, True)):
+        b = best(vals, low)
+        card.append([lab] + [("<b>" if m == b else "") + f"{vals[m]:.3g}" + ("</b>" if m == b else "") for m in M])
+    parts.append("<h2 id='scorecard'>Scorecard (2000–2009)</h2>" + _table(["metric"] + M, card)
+                 + "<p><b>Summary.</b> Within the decade where all candidates are realistic, v9-fix with the top-level "
+                   "small-scale damping is the best or tied on almost every analysis: its time means sit closest to the "
+                   "internal-variability noise floor, its stratosphere and monthly variability are closest to E3SM's, its "
+                   "ENSO and MJO responses match best, and its cyclone count is the least inflated. All three reproduce "
+                   "E3SM's daily precipitation distribution to about 100 mm/day and its tropical waves, but keep only 55–60% "
+                   "of E3SM's small-scale precipitation power, miss the rarest tropical extremes, and have under-dispersed "
+                   "ensembles at short leads (spread/skill 0.7 at day 1, 0.95 at day 10). None is stable beyond 10–13 years.</p>")
     body = "".join(parts)
     (OUT / "evaluation.html").write_text(_page("Evaluation against E3SM", body, up="index.html"))
     print("wrote", OUT / "evaluation.html")

@@ -185,7 +185,7 @@ VERSIONS = [
         "recipe": [
             "A new architecture (<code>vit_interp/model3d.py</code>): each of the 8 levels (T, U, V, water) and a surface level (PS, TS, forcings) is its own token, 9 × 4050 tokens; in every block 4 heads attend across their level and 2 up and down their column (ViViT's factorized dot-product attention); rotary horizontal positions, periodic in longitude; anti-aliased patch embedding; 14.4 M parameters.",
             "Trained from scratch: 20 one-step epochs (the winner of a 7-way architecture screen, see <a href=\"../index.html#threed\">3D model</a>), then 8 epochs of v7's rollout recipe on Swing's backfill queue.",
-            "The best forecaster of any version (5-day ACC 0.93 / 0.90 / 0.88 / 0.85, 10-day 0.63 / 0.59 / 0.56 / 0.45); with jitter + the seam filter all three 10-year runs stay realistic the whole decade, with a slow shared drift in the last two years.",
+            "The best forecaster of any version (5-day ACC 0.93 / 0.90 / 0.88 / 0.85, 10-day 0.63 / 0.59 / 0.56 / 0.45); with jitter + the seam filter all three 10-year runs stay realistic the whole decade, with a slow shared drift in the last two years; longer runs depart after 10–11 years (see the evaluation page).",
             "Load: <code>pg.load(\"v8\")</code>, <code>--source v8</code> (Hugging Face <code>v8/v8.pt</code>). Every tool works on it: circuits and LAWFUL (heads 4–5 of each block are the vertical ones), <code>pg.vertical_attention</code>, the head atlas, ablation, attribution, and the latents adapter at a chosen level (<code>level=</code>). Notebook 08 is a tour of its vertical heads.",
         ],
         "changes": "3D tokens with vertical attention heads; trained from scratch",
@@ -771,7 +771,10 @@ def decade_section(out: Path) -> str:
             "biases within 0.1 K near the surface and 0.05 g/kg of water while realistic, E3SM's day-to-day variability at "
             "every level, and Niño-3.4 anomalies that follow E3SM's (r = 0.91–0.96 near-surface temperature, 0.90–0.94 "
             "water). The two shorter runs then settle into a steady state about 11 K warm (no blow-up). Caveat: these "
-            "years lie in the training range (1980–2009); 2010 is the only held-out year.</p>"
+            "years lie in the training range (1980–2009); 2010 is the only held-out year. <b>Beyond 10 years:</b> these runs "
+            "stop at 10 years. Run longer (2000–2015, and 100-year runs repeating 2010), every candidate, v8 and both "
+            "v9 variants included, departs after 10–13 years into a hot state about 40 K too warm near the surface "
+            "(<a href='evaluation.html#stability'>evaluation: stability</a>).</p>"
             + _img("decade.png", "10-year free runs: global near-surface temperature error")
             + _table(["configuration", "climate holds*", "T_7 bias, last 2 y", "water bias, last 2 y",
                       "day-to-day variability ÷ E3SM (T, U)"], rows)
@@ -830,7 +833,8 @@ def threed_section(out: Path) -> str:
                       f"holds its climate for {faithful_days({'run': 'f3d-rope'}, 'eval-long-jitter-filter'):.0f} days. "
                       "All three 10-year runs (3 noise seeds) stay realistic the whole decade, against one of three for "
                       "v7, with a slow, shared drift in the last two years (model top warming 2.5–2.8 K, mid-troposphere "
-                      "cooling about 2 K; see <a href='#decade'>Decade runs</a>).")
+                      "cooling about 2 K; see <a href='#decade'>Decade runs</a>). Runs longer than a decade depart after 10–11 years "
+                      "into a hot state (<a href='evaluation.html#stability'>evaluation: stability</a>).")
         ft_html = ("<h3>The winner through v7's rollout recipe</h3><p>The 3D split-head model with rotary "
                    "positions, fine-tuned for 8 epochs with v7's recipe (noise-conditioned norms, CRPS + spectral energy "
                    "score, 4–24-step rollouts with patch jitter, anti-aliased embedding), on Swing's backfill queue in "
@@ -1802,7 +1806,9 @@ def v9_section(out: Path) -> str:
                        "does much less. The price is small: on the five blind years, 5-day anomaly correlation is unchanged to "
                        "within 0.01 and 10-day correlation is 0.01–0.02 lower than v8's. v9-fix with the top-level damping is "
                        "the leading candidate; it is evaluated against E3SM in full on the "
-                       "<a href='evaluation.html'>evaluation page</a>.</p>")
+                       "<a href='evaluation.html'>evaluation page</a>. <b>Caveat:</b> the decade runs end at 10 years; run longer, "
+                       "v9-fix with damping also departs, after 12–13 years instead of v8's 10–11 (it delays the runaway, it "
+                       "does not remove it).</p>")
     return "".join(parts)
 
 
