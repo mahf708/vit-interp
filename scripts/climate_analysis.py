@@ -61,7 +61,7 @@ def years_slice(z, y0, y1):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--out", required=True)
-    p.add_argument("--period", default="2000-2015")
+    p.add_argument("--period", default="2000-2014")
     a = p.parse_args()
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     y0, y1 = (int(x) for x in a.period.split("-"))
