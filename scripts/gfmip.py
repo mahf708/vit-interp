@@ -71,7 +71,7 @@ def run(a):
     names = meta["names"]
     lat, lon = np.asarray(meta["lat"]), np.asarray(meta["lon"])
     root = Path(a.out).parent
-    c = np.load(root / "clim_forcing.npz")
+    c = dict(np.load(root / "clim_forcing.npz"))  # read every array once (NpzFile re-reads on each access)
     ocean = c["OCNFRAC"].mean(0) > 0.5
     icefree = c["ICEFRAC"].max(0) < 0.001
     patches = patch_list(lat, lon, ocean & icefree)
@@ -99,6 +99,7 @@ def run(a):
     w = np.cos(np.deg2rad(lat))[:, None] * np.ones((1, len(lon)))
     wt = torch.tensor(w / w.sum(), device=dev, dtype=torch.float64)
     annual, tmap, nmap = [], torch.zeros(B, 180, 360, device=dev, dtype=torch.float64), 0
+    gpu = {k: torch.tensor(c[k], device=dev) for k in ("SOLIN", "ICEFRAC", "OCNFRAC", "TS")}  # (1460, H, W) each
     t0 = time.time()
     for y in range(a.years):
         acc, n = torch.zeros(B, device=dev, dtype=torch.float64), 0
@@ -106,13 +107,13 @@ def run(a):
             r1 = (r + 1) % 1460
             def forcing(rr):
                 f = forc0.clone()
-                f[:, fi["SOLIN"]] = torch.tensor(c["SOLIN"][rr], device=dev)
-                f[:, fi["ICEFRAC"]] = torch.tensor(c["ICEFRAC"][rr], device=dev)
-                f[:, fi["OCNFRAC"]] = torch.tensor(c["OCNFRAC"][rr], device=dev)
+                f[:, fi["SOLIN"]] = gpu["SOLIN"][rr]
+                f[:, fi["ICEFRAC"]] = gpu["ICEFRAC"][rr]
+                f[:, fi["OCNFRAC"]] = gpu["OCNFRAC"][rr]
                 return f
             fnow, fnext = forcing(r), forcing(r1)
             state = step(state, fnow, fnext)
-            ts = torch.tensor(c["TS"][r1], device=dev)[None] + dsst_t
+            ts = gpu["TS"][r1][None] + dsst_t
             state[:, its] = torch.where(ocean_t[None], ts, state[:, its])
             net = fnext[:, fi["SOLIN"]] - step.diag[:, isw - N_PROG] - step.diag[:, ifl - N_PROG]
             acc += (net.double() * wt).sum((-2, -1)); n += 1
