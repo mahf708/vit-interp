@@ -1,0 +1,14 @@
+#!/bin/bash
+# qsub -q backfill -v WHAT=run,CKPT=v8,TAG=v8,ARGS="--years 5 --patches 0-15 --sign 1" scripts/gfmip.pbs
+#PBS -A E3SM
+#PBS -q gpu
+#PBS -N gfmip
+#PBS -l select=1:ngpus=1
+#PBS -l walltime=04:00:00
+#PBS -j oe
+#PBS -o logs/
+set -euo pipefail
+cd "${PBS_O_WORKDIR:-$HOME/vit-interp}"
+G=/lcrc/globalscratch/ac.ngmahfouz/vit-interp/gfmip
+if [ "${WHAT:-run}" = clim ]; then .venv/bin/python scripts/gfmip.py clim --out $G; .venv/bin/python scripts/gfmip.py list --out $G; exit; fi
+.venv/bin/python scripts/gfmip.py run --ckpt "$CKPT" ${ARGS:-} --out $G/$TAG

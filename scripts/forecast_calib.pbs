@@ -1,0 +1,11 @@
+#!/bin/bash
+#PBS -A E3SM
+#PBS -q gpu
+#PBS -N fc-calib
+#PBS -l select=1:ngpus=1
+#PBS -l walltime=02:00:00
+#PBS -j oe
+#PBS -o logs/
+set -euo pipefail
+cd "${PBS_O_WORKDIR:-$HOME/vit-interp}"
+.venv/bin/python scripts/forecast_calib.py --ckpt "$CKPT" --year ${YEAR:-2012} --members ${MEMBERS:-8} --out /lcrc/globalscratch/ac.ngmahfouz/vit-interp/climate/forecast-$TAG.json

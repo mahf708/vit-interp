@@ -1,0 +1,12 @@
+#!/bin/bash
+# qsub -q backfill -v CKPT=v8,TAG=v8-s0,ARGS="--years 2000-2015 --seed 0 --truth" scripts/climate_run.pbs
+#PBS -A E3SM
+#PBS -q gpu
+#PBS -N vit-clim
+#PBS -l select=1:ngpus=1
+#PBS -l walltime=04:00:00
+#PBS -j oe
+#PBS -o logs/
+set -euo pipefail
+cd "${PBS_O_WORKDIR:-$HOME/vit-interp}"
+.venv/bin/python scripts/climate_run.py --ckpt "$CKPT" ${ARGS:-} --out /lcrc/globalscratch/ac.ngmahfouz/vit-interp/climate/$TAG
