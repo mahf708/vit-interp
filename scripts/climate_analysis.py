@@ -1,0 +1,465 @@
+"""Figures and tables for the paper-style evaluation (Duncan et al. 2024; Wu et al. 2025, 2026; Clark et al. 2025;
+McGibbon et al. 2026) of the leading emulator candidates against E3SM, from scripts/climate_run.py outputs
+(E3SM and every model processed by the same code), scripts/forecast_calib.py and scripts/gfmip.py.
+
+    python scripts/climate_analysis.py --out DIR
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
+import numpy as np  # noqa: E402
+
+ROOT = Path("/lcrc/globalscratch/ac.ngmahfouz/vit-interp")
+CLIM = ROOT / "climate"
+MODELS = {"v8": "v8", "v9-fix": "v9fix", "v9-fix + top damping": "v9fixdamp"}
+COL = {"E3SM": "#111111", "v8": "#2a78d6", "v9-fix": "#eb6834", "v9-fix + top damping": "#1baf7a"}
+INK2, SURF = "#52514e", "#fcfcfb"
+LV = 2.501e6
+G = 9.80665
+plt.rcParams.update({"figure.dpi": 110, "savefig.bbox": "tight", "font.size": 9.5, "axes.spines.top": False,
+                     "axes.spines.right": False, "axes.grid": True, "grid.color": "#e4e3df", "grid.linewidth": 0.6,
+                     "figure.facecolor": SURF, "axes.facecolor": SURF, "savefig.facecolor": SURF})
+
+
+def load(tag):
+    p = CLIM / tag / "emu.npz"
+    return np.load(p) if p.exists() else None
+
+
+def area_w(lat):
+    w = np.cos(np.deg2rad(lat))
+    return w / w.sum()
+
+
+def gmean(x, lat):
+    return (x.mean(-1) * area_w(lat)).sum(-1)
+
+
+def rmse(a, b, lat):
+    return float(np.sqrt(gmean((a - b) ** 2, lat)))
+
+
+def coarse4(x):
+    H, W = x.shape[-2:]
+    return x.reshape(*x.shape[:-2], H // 4, 4, W // 4, 4).mean((-3, -1))
+
+
+def years_slice(z, y0, y1):
+    yrs = list(z["years"])
+    i0, i1 = yrs.index(y0), yrs.index(y1) + 1
+    return slice(12 * i0, 12 * i1)
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--out", required=True)
+    p.add_argument("--period", default="2000-2015")
+    a = p.parse_args()
+    out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
+    y0, y1 = (int(x) for x in a.period.split("-"))
+    e3 = np.load(CLIM / "v9fix-s0" / "e3sm.npz")
+    lat, lon = e3["lat"], e3["lon"]
+    names = list(e3["names"])
+    sl = years_slice(e3, y0, y1)
+    ref_m = e3["monthly"][sl].astype(np.float32)
+    ref_mean = ref_m.mean(0)
+    runs = {m: [z for s in range(3) if (z := load(f"{t}-s{s}")) is not None] for m, t in MODELS.items()}
+    runs = {m: v for m, v in runs.items() if v}
+    means = {m: [z["monthly"][sl].astype(np.float32).mean(0) for z in v] for m, v in runs.items()}
+    summ: dict = {"period": a.period, "models": list(runs), "seeds": {m: len(v) for m, v in runs.items()}}
+
+    # 1. time-mean bias maps (McGibbon Fig 1; Wu 2026 Fig 2)
+    show = [("T_7", "K", 3), ("surface_precipitation_rate", "mm/day", 3), ("U_7", "m/s", 3), ("net_TOA_down", "W/m2", 20)]
+    fig, axs = plt.subplots(1 + len(runs), len(show), figsize=(4.2 * len(show), 2.4 * (1 + len(runs))))
+    for j, (v, unit, vmax) in enumerate(show):
+        i = names.index(v)
+        sc = 86400.0 if v == "surface_precipitation_rate" else 1.0
+        ax = axs[0, j]
+        im = ax.pcolormesh(lon, lat, ref_mean[i] * sc, shading="auto", cmap="viridis")
+        ax.set_title(f"E3SM {v} ({unit})", fontsize=9); fig.colorbar(im, ax=ax, shrink=0.8)
+        for r, m in enumerate(runs):
+            b = (means[m][0][i] - ref_mean[i]) * sc
+            ax = axs[r + 1, j]
+            im = ax.pcolormesh(lon, lat, b, shading="auto", cmap="RdBu_r", vmin=-vmax, vmax=vmax)
+            ax.set_title(f"{m} bias, RMSE {rmse(means[m][0][i] * sc, ref_mean[i] * sc, lat):.2f}", fontsize=9)
+            fig.colorbar(im, ax=ax, shrink=0.8)
+    for ax in axs.flat:
+        ax.set_xticks([]); ax.set_yticks([])
+    fig.savefig(out / "bias_maps.png"); plt.close(fig)
+
+    # 2. RMSE of time means, all variables, 1 deg and 4 deg, vs seed-to-seed noise floor (Clark Fig 2; McGibbon Fig 2)
+    tab = {}
+    for i, v in enumerate(names):
+        row = {}
+        for m in runs:
+            r1 = [rmse(mm[i], ref_mean[i], lat) for mm in means[m]]
+            r4 = [rmse(coarse4(mm[i]), coarse4(ref_mean[i]), lat.reshape(-1, 4).mean(1)) for mm in means[m]]
+            row[m] = {"rmse": float(np.mean(r1)), "rmse_sd": float(np.std(r1)), "rmse4": float(np.mean(r4)),
+                      "bias": float(np.mean([gmean(mm[i] - ref_mean[i], lat) for mm in means[m]]))}
+            if len(means[m]) >= 2:
+                pairs = [(x, y) for k, x in enumerate(means[m]) for y in means[m][k + 1:]]
+                row[m]["noise_floor"] = float(np.mean([rmse(x[i], y[i], lat) for x, y in pairs]))
+        tab[v] = row
+    summ["time_mean_rmse"] = tab
+    key = ["PS", "TS", "T_0", "T_1", "T_3", "T_5", "T_7", "U_0", "U_3", "U_7", "V_3", "specific_total_water_7",
+           "specific_total_water_3", "surface_precipitation_rate", "FLUT", "top_of_atmos_upward_shortwave_flux",
+           "LHFLX", "net_TOA_down"]
+    key = [k for k in key if k in names]
+    fig, ax = plt.subplots(figsize=(12, 3.8))
+    x = np.arange(len(key)); wdt = 0.8 / max(len(runs), 1)
+    for r, m in enumerate(runs):
+        sc_ = [tab[k][m]["rmse"] / max(tab[k][m].get("noise_floor", np.nan), 1e-12) for k in key]
+        ax.bar(x + r * wdt, sc_, wdt, color=COL[m], label=m)
+    ax.axhline(1, color="#888", lw=0.8)
+    ax.set_xticks(x + 0.4 - wdt / 2); ax.set_xticklabels(key, rotation=60, ha="right", fontsize=8)
+    ax.set_ylabel("RMSE of time mean ÷ noise floor"); ax.set_yscale("log"); ax.legend(frameon=False)
+    ax.set_title(f"time-mean RMSE against E3SM ({a.period}), relative to the seed-to-seed noise floor", fontsize=10)
+    fig.savefig(out / "rmse_noise.png"); plt.close(fig)
+
+    # 3. Taylor diagram per level (Wu 2026 Fig 3)
+    fig = plt.figure(figsize=(6.2, 5.2)); ax = fig.add_subplot(111, projection="polar")
+    ax.set_thetamin(0); ax.set_thetamax(90)
+    groups = {"T": "#d62728", "U": "#1f77b4", "V": "#2ca02c", "specific_total_water": "#9467bd"}
+    taylor = {}
+    m0 = "v9-fix" if "v9-fix" in runs else list(runs)[0]
+    for gname, c in groups.items():
+        for k in range(8):
+            v = f"{gname}_{k}"
+            i = names.index(v)
+            w = area_w(lat)[:, None] * np.ones((1, 360)) / 360
+            a_, b_ = means[m0][0][i], ref_mean[i]
+            am, bm = (a_ * w).sum(), (b_ * w).sum()
+            sa, sb = np.sqrt(((a_ - am) ** 2 * w).sum()), np.sqrt(((b_ - bm) ** 2 * w).sum())
+            r_ = ((a_ - am) * (b_ - bm) * w).sum() / (sa * sb)
+            taylor[v] = {"corr": float(r_), "std_ratio": float(sa / sb)}
+            ax.plot(np.arccos(np.clip(r_, -1, 1)), sa / sb, "o", color=c, alpha=0.35 + 0.08 * k, ms=5)
+    for gname, c in groups.items():
+        ax.plot([], [], "o", color=c, label=gname.replace("specific_total_water", "total water"))
+    ax.set_rlim(0.8, 1.2); ax.legend(loc="upper right", fontsize=8, frameon=False)
+    ax.set_title(f"Taylor diagram of time means, {m0} vs E3SM\n(darker = lower level; angle = arccos(corr))", fontsize=9.5)
+    fig.savefig(out / "taylor.png"); plt.close(fig)
+    summ["taylor"] = {"model": m0, **taylor}
+
+    # 4. zonal-mean temperature profile bias (Clark Fig 4)
+    ak_bk = json.loads((ROOT / "data-v2" / "meta.json").read_text())
+    pi = np.array(ak_bk["ak"]) + np.array(ak_bk["bk"]) * 1.0e5
+    dp = np.diff(pi)
+    fig, axs = plt.subplots(1, len(runs), figsize=(4.4 * len(runs), 3.2), squeeze=False)
+    summ["zonal_T"] = {}
+    for r, m in enumerate(runs):
+        zt = np.array([means[m][0][names.index(f"T_{k}")].mean(-1) - ref_mean[names.index(f"T_{k}")].mean(-1) for k in range(8)])
+        wm = dp[:, None] * np.cos(np.deg2rad(lat))[None, :]
+        summ["zonal_T"][m] = float(np.sqrt((zt ** 2 * wm).sum() / wm.sum()))
+        ax = axs[0, r]
+        im = ax.pcolormesh(lat, np.arange(8), zt, cmap="RdBu_r", vmin=-2, vmax=2, shading="auto")
+        ax.invert_yaxis(); ax.set_ylabel("level (0 = top)"); ax.set_xlabel("latitude")
+        ax.set_title(f"{m}: zonal-mean T bias (K), mass-weighted RMSE {summ['zonal_T'][m]:.2f}", fontsize=9)
+        fig.colorbar(im, ax=ax, shrink=0.8)
+    fig.savefig(out / "zonal_T.png"); plt.close(fig)
+
+    # 5. daily precipitation PDFs and percentiles (Wu 2026 Fig 4; Clark Fig 6; McGibbon Fig 3a; Duncan)
+    edges = e3["hist_edges"]
+    mids = np.sqrt(np.maximum(edges[1:], 1e-4) * np.maximum(edges[:-1], 1e-4))
+    def pct(h, q):
+        c = np.cumsum(h) / h.sum()
+        return float(edges[1:][np.searchsorted(c, q)])
+    fig, axs = plt.subplots(1, 3, figsize=(13, 3.6))
+    summ["precip_percentiles"] = {}
+    for ax, reg in zip(axs, ("global", "tropical_ocean", "conus")):
+        h0 = e3[f"hist_{reg}"]
+        summ["precip_percentiles"].setdefault(reg, {})["E3SM"] = {q: pct(h0, q) for q in (0.99, 0.999, 0.9999)}
+        ax.plot(mids, h0 / h0.sum() / np.diff(edges), color=COL["E3SM"], lw=1.8, label="E3SM")
+        for m in runs:
+            h = sum(z[f"hist_{reg}"] for z in runs[m])
+            ax.plot(mids, h / h.sum() / np.diff(edges), color=COL[m], lw=1.3, label=m)
+            summ["precip_percentiles"][reg][m] = {q: pct(h, q) for q in (0.99, 0.999, 0.9999)}
+        for q, ls in ((0.99, ":"), (0.9999, "--")):
+            ax.axvline(pct(h0, q), color="#888", ls=ls, lw=0.8)
+        ax.set_xscale("log"); ax.set_yscale("log"); ax.set_xlim(0.1, 600); ax.set_ylim(1e-9, 1)
+        ax.set_xlabel("daily precipitation (mm/day)"); ax.set_title(reg.replace("_", " "), fontsize=10)
+    axs[0].set_ylabel("probability density"); axs[0].legend(frameon=False, fontsize=8)
+    fig.savefig(out / "precip_pdf.png"); plt.close(fig)
+
+    # 6. precipitation spherical power spectrum (McGibbon Fig 3b)
+    fig, axs = plt.subplots(1, 2, figsize=(10, 3.4))
+    s0 = e3["spectrum"]
+    axs[0].loglog(np.arange(1, len(s0)), s0[1:], color=COL["E3SM"], lw=1.8, label="E3SM")
+    summ["precip_spectrum_ratio_l100"] = {}
+    for m in runs:
+        s = np.mean([z["spectrum"] for z in runs[m]], 0)
+        axs[0].loglog(np.arange(1, len(s)), s[1:], color=COL[m], lw=1.2, label=m)
+        axs[1].semilogx(np.arange(1, len(s)), s[1:] / s0[1:], color=COL[m], lw=1.2)
+        summ["precip_spectrum_ratio_l100"][m] = float(s[100:].sum() / s0[100:].sum())
+    axs[1].axhline(1, color="#888", lw=0.8); axs[1].set_ylim(0, 2)
+    axs[0].set_title("spherical power spectrum, daily precipitation"); axs[1].set_title("ratio to E3SM")
+    for ax in axs:
+        ax.set_xlabel("total wavenumber")
+    axs[0].legend(frameon=False, fontsize=8)
+    fig.savefig(out / "precip_spectrum.png"); plt.close(fig)
+
+    # 7. Hovmoller of daily 10S-10N precipitation, 2012 (McGibbon Fig 4)
+    yrs = list(e3["years"]); iy = yrs.index(2012)
+    fig, axs = plt.subplots(1, 1 + len(runs), figsize=(3.3 * (1 + len(runs)), 5), sharey=True)
+    for ax, (lab, z) in zip(axs, [("E3SM", e3)] + [(m, runs[m][0]) for m in runs]):
+        hv = z["daily_eq_precip"][365 * iy: 365 * (iy + 1)]
+        ax.pcolormesh(lon, np.arange(len(hv)), hv, cmap="Blues", vmin=0, vmax=25, shading="auto")
+        ax.set_title(lab, fontsize=10); ax.set_xlabel("longitude")
+    axs[0].set_ylabel("day of 2012"); axs[0].invert_yaxis()
+    fig.savefig(out / "hovmoller.png"); plt.close(fig)
+
+    # 8. annual global means: near-surface and stratospheric T, total water path, strat water; CRPS & rank
+    gnames = list(e3["gm_names"])
+    def annual(z, v):
+        g = z["gm"][:, gnames.index(v)]
+        g = np.concatenate([g[:1], g])  # the run's first 6-h sample is the initial state
+        n = len(g) // 1460
+        return np.array([g[k * 1460:(k + 1) * 1460].mean() for k in range(n)])
+    fig, axs = plt.subplots(1, 4, figsize=(15, 3.2))
+    summ["annual"] = {}
+    for ax, v, lab in zip(axs, ("T_7", "T_0", "specific_total_water_7", "specific_total_water_0"),
+                          ("near-surface T (K)", "stratospheric T_0 (K)", "lowest-level water", "stratospheric water")):
+        ref = annual(e3, v)
+        yy = np.array(e3["years"])[:len(ref)]
+        ax.plot(yy, ref, color=COL["E3SM"], lw=2, label="E3SM")
+        summ["annual"][v] = {}
+        for m in runs:
+            ens = np.array([annual(z, v)[:len(ref)] for z in runs[m]])
+            for e in ens:
+                ax.plot(yy, e, color=COL[m], lw=0.9, alpha=0.8)
+            M = len(ens)
+            if M >= 2:
+                t1 = np.abs(ens - ref).mean(0)
+                t2 = np.abs(ens[:, None] - ens[None]).sum((0, 1)) / (2 * M * (M - 1))
+                crps = float((t1 - t2).mean())
+            else:
+                crps = float(np.abs(ens - ref).mean())
+            rank = (ens < ref).sum(0)
+            summ["annual"][v][m] = {"crps": crps, "bias": float((ens.mean(0) - ref).mean()),
+                                    "corr": float(np.corrcoef(ens.mean(0), ref)[0, 1]),
+                                    "rank_hist": np.bincount(rank, minlength=M + 1).tolist()}
+        ax.set_title(lab, fontsize=9.5)
+    fig.savefig(out / "annual_series.png"); plt.close(fig)
+
+    # 9. ENSO: regression of monthly precipitation and U_7 on Nino-3.4 (McGibbon Fig 8/9; Wu 2026 Fig 5c)
+    its, ipr, iu7 = names.index("TS"), names.index("surface_precipitation_rate"), names.index("U_7")
+    box = ((np.abs(lat) <= 5)[:, None] & ((lon >= 190) & (lon <= 240))[None, :])
+    def enso_reg(mon):
+        ts = mon[:, its]
+        nino = (ts[:, box]).mean(-1)
+        clim_ = np.array([nino[k::12].mean() for k in range(12)])
+        idx = nino - np.tile(clim_, len(nino) // 12)
+        idx = idx / idx.std()
+        outr = {}
+        for v, i in (("precip", ipr), ("U_7", iu7)):
+            f = mon[:, i].astype(np.float64)
+            fc = np.array([f[k::12].mean(0) for k in range(12)])
+            an = f - np.tile(fc, (len(f) // 12, 1, 1))
+            outr[v] = np.tensordot(idx, an, axes=(0, 0)) / len(idx) * (86400 if v == "precip" else 1)
+        return outr
+    rE = enso_reg(ref_m)
+    fig, axs = plt.subplots(2, 1 + len(runs), figsize=(3.8 * (1 + len(runs)), 4.6))
+    summ["enso"] = {}
+    for c_, (lab, rr) in enumerate([("E3SM", rE)] + [(m, enso_reg(runs[m][0]["monthly"][sl].astype(np.float32))) for m in runs]):
+        for rrow, (v, vm) in enumerate((("precip", 3), ("U_7", 2))):
+            ax = axs[rrow, c_]
+            ax.pcolormesh(lon, lat, rr[v], cmap="BrBG" if v == "precip" else "RdBu_r", vmin=-vm, vmax=vm, shading="auto")
+            t = lab if lab == "E3SM" else f"{lab}, pattern RMSE {rmse(rr[v], rE[v], lat):.2f}"
+            ax.set_title(f"{v}: {t}", fontsize=8.5); ax.set_xticks([]); ax.set_yticks([])
+            if lab != "E3SM":
+                summ["enso"].setdefault(lab, {})[v] = {"rmse": rmse(rr[v], rE[v], lat),
+                                                        "corr": float(np.corrcoef(rr[v].ravel(), rE[v].ravel())[0, 1])}
+    fig.savefig(out / "enso.png"); plt.close(fig)
+
+    # 10. MJO: lag correlation of 20-100-day filtered 10S-10N precipitation with its 80-100E mean (McGibbon Fig 20)
+    def mjo(z):
+        P = z["daily_eq_precip"].astype(np.float64)
+        Fq = np.fft.rfftfreq(len(P), d=1.0)
+        X = np.fft.rfft(P - P.mean(0), axis=0)
+        X[(Fq < 1 / 100) | (Fq > 1 / 20)] = 0
+        Pf = np.fft.irfft(X, n=len(P), axis=0)
+        ref_i = Pf[:, (lon >= 80) & (lon <= 100)].mean(1)
+        lags = np.arange(-20, 21)
+        Cm = np.array([[np.corrcoef(np.roll(ref_i, L)[30:-30], Pf[30:-30, j])[0, 1] for j in range(len(lon))] for L in lags])
+        return lags, Cm
+    fig, axs = plt.subplots(1, 1 + len(runs), figsize=(3.3 * (1 + len(runs)), 3.8), sharey=True)
+    summ["mjo"] = {}
+    lagsE, CE = mjo(e3)
+    for ax, (lab, z) in zip(axs, [("E3SM", e3)] + [(m, runs[m][0]) for m in runs]):
+        lags, Cm = (lagsE, CE) if lab == "E3SM" else mjo(z)
+        ax.contourf(lon, lags, Cm, levels=np.linspace(-0.6, 0.6, 13), cmap="RdBu_r", extend="both")
+        ax.set_title(lab, fontsize=10); ax.set_xlabel("longitude")
+        if lab != "E3SM":
+            summ["mjo"][lab] = {"pattern_corr": float(np.corrcoef(Cm.ravel(), CE.ravel())[0, 1])}
+        # eastward speed: longitude of the lag-correlation maximum vs lag, 60-180E
+        sel = (lon >= 60) & (lon <= 180)
+        pk = [lon[sel][np.argmax(Cm[i, sel])] for i in range(20, 31)]
+        sp = np.polyfit(np.arange(0, 11), pk, 1)[0] * 111e3 / 86400
+        summ["mjo"].setdefault(lab, {})["speed_m_s"] = float(sp)
+    axs[0].set_ylabel("lag (days)")
+    fig.savefig(out / "mjo.png"); plt.close(fig)
+
+    # 11. polar vortex: zonal-mean U_0 at 60N/60S, day-of-year mean (McGibbon Fig 21)
+    fig, axs = plt.subplots(1, 2, figsize=(10, 3.3))
+    summ["vortex"] = {}
+    for j, hemi in enumerate(("60N", "60S")):
+        for lab, zs in [("E3SM", [e3])] + [(m, runs[m]) for m in runs]:
+            series = np.concatenate([z["vortex"][:, j] for z in zs])
+            n = (len(zs[0]["vortex"]) // 1460) * 1460
+            cyc = np.mean([z["vortex"][:n, j].reshape(-1, 1460).mean(0) for z in zs], 0)
+            cyc = np.convolve(np.concatenate([cyc[-30:], cyc, cyc[:30]]), np.ones(60) / 60, "same")[30:-30]
+            axs[j].plot(np.arange(1460) / 4, cyc, color=COL[lab], lw=1.6 if lab == "E3SM" else 1.2, label=lab)
+            summ["vortex"].setdefault(lab, {})[hemi] = {"mean": float(series.mean()), "max_cycle": float(cyc.max()),
+                                                        "min_cycle": float(cyc.min())}
+        axs[j].set_title(f"zonal-mean U at the top level, {hemi} (m/s)"); axs[j].set_xlabel("day of year")
+    axs[0].legend(frameon=False, fontsize=8)
+    fig.savefig(out / "vortex.png"); plt.close(fig)
+
+    # 12. tropical cyclones: stitch candidates (ocean, wind >= 10 m/s for >= 8 steps, duration >= 54 h)
+    dmeta = json.loads((ROOT / "data-v2" / "meta.json").read_text())
+    ocn = np.load(ROOT / "data-v2" / "2010.npy", mmap_mode="r")[0, dmeta["names"].index("OCNFRAC")] > 0.5
+    def tracks(z):
+        c = z["tc"]
+        if len(c) == 0:
+            return []
+        ii = np.clip(np.searchsorted(lat, c[:, 1]), 0, len(lat) - 1) if lat[0] < lat[-1] else np.abs(lat[None, :] - c[:, 1:2]).argmin(1)
+        jj = np.abs(lon[None, :] - c[:, 2:3]).argmin(1)
+        c = c[ocn[ii, jj]]
+        steps = np.unique(c[:, 0].astype(int))
+        by = {s: c[c[:, 0] == s] for s in steps}
+        active, done = [], []
+        for s in steps:
+            pts = by[s]
+            used = np.zeros(len(pts), bool)
+            nxt = []
+            for tr in active:
+                last = tr[-1]
+                if s - last[0] > 4:
+                    done.append(tr); continue
+                d = np.hypot(pts[:, 1] - last[1], ((pts[:, 2] - last[2] + 180) % 360 - 180) * np.cos(np.deg2rad(last[1])))
+                d[used] = 1e9
+                k = int(np.argmin(d)) if len(d) else -1
+                if k >= 0 and d[k] <= 8:
+                    used[k] = True; tr.append(pts[k]); nxt.append(tr)
+                else:
+                    done.append(tr)
+            for k in np.nonzero(~used)[0]:
+                nxt.append([pts[k]])
+            active = nxt
+        done += active
+        good = []
+        for tr in done:
+            tr = np.array(tr)
+            if len(tr) < 10 or (tr[-1, 0] - tr[0, 0]) < 9 or abs(tr[0, 1]) > 40:
+                continue
+            if (tr[:, 4] >= 10).sum() < 8:
+                continue
+            good.append(tr)
+        return good
+    tE = tracks(e3)
+    nyears = len(e3["years"])
+    summ["tc"] = {"E3SM": {"per_year": len(tE) / nyears, "min_ps_median": float(np.median([t[:, 3].min() for t in tE])) if tE else None,
+                           "max_wind_median": float(np.median([t[:, 4].max() for t in tE])) if tE else None}}
+    fig, axs = plt.subplots(1, 1 + len(runs), figsize=(4.6 * (1 + len(runs)), 2.6))
+    for ax, (lab, z) in zip(axs, [("E3SM", e3)] + [(m, runs[m][0]) for m in runs]):
+        tt = tE if lab == "E3SM" else tracks(z)
+        if lab != "E3SM":
+            summ["tc"][lab] = {"per_year": len(tt) / nyears, "min_ps_median": float(np.median([t[:, 3].min() for t in tt])) if tt else None,
+                               "max_wind_median": float(np.median([t[:, 4].max() for t in tt])) if tt else None}
+        for t in tt:
+            lo_ = np.unwrap(np.deg2rad(t[:, 2])); ax.plot(np.rad2deg(lo_) % 360, t[:, 1], lw=0.5, color=COL[lab], alpha=0.6)
+        ax.set_xlim(0, 360); ax.set_ylim(-50, 50); ax.set_title(f"{lab}: {len(tt) / nyears:.0f} tracks/yr", fontsize=10)
+    fig.savefig(out / "tc_tracks.png"); plt.close(fig)
+
+    # 13. energy and moisture budgets (Clark Fig 9; Duncan)
+    summ["energy"] = {}
+    fig, ax = plt.subplots(figsize=(8, 3.2))
+    for lab, z in [("E3SM", e3)] + [(m, runs[m][0]) for m in runs]:
+        en = z["energy"]
+        dEdt = np.diff(en[:, 0]) / 21600.0
+        fnet = 0.5 * (en[1:, 1] + en[:-1, 1])
+        summ["energy"][lab] = {"mean_dEdt": float(dEdt.mean()), "mean_net_flux": float(fnet.mean()),
+                               "residual_mean": float((dEdt - fnet).mean()), "residual_rms": float(np.sqrt(((dEdt - fnet) ** 2).mean())),
+                               "toa_net_mean": float(en[:, 2].mean())}
+        ax.plot(np.arange(240) / 4, (dEdt - fnet)[:240], color=COL[lab], lw=1, label=lab)
+    ax.set_title("energy budget residual: d(total energy)/dt − net flux into atmosphere (W/m², first 60 days)", fontsize=9.5)
+    ax.set_xlabel("days"); ax.legend(frameon=False, fontsize=8)
+    fig.savefig(out / "energy.png"); plt.close(fig)
+    ilh, iadv = names.index("LHFLX"), names.index("tendency_of_total_water_path_due_to_advection")
+    summ["moisture"] = {}
+    for lab, mean in [("E3SM", ref_mean)] + [(m, means[m][0]) for m in runs]:
+        P, E = mean[ipr], mean[ilh] / LV
+        summ["moisture"][lab] = {"P_mm_day": float(gmean(P, lat) * 86400), "E_mm_day": float(gmean(E, lat) * 86400),
+                                 "P_minus_E_map_rmse_vs_E3SM": rmse((P - E) * 86400, (ref_mean[ipr] - ref_mean[ilh] / LV) * 86400, lat),
+                                 "advection_gm": float(gmean(mean[iadv], lat) * 86400)}
+
+    # 14. monthly variability (Wu 2026): std of deseasonalized monthly anomalies, ratio to E3SM
+    def mstd(mon, i):
+        f = mon[:, i].astype(np.float64)
+        fc = np.array([f[k::12].mean(0) for k in range(12)])
+        return (f - np.tile(fc, (len(f) // 12, 1, 1))).std(0)
+    summ["monthly_std_ratio"] = {}
+    for v in ("surface_precipitation_rate", "T_7", "U_3", "PS", "T_0"):
+        i = names.index(v)
+        sE = mstd(ref_m, i)
+        for m in runs:
+            sM = mstd(runs[m][0]["monthly"][sl].astype(np.float32), i)
+            summ["monthly_std_ratio"].setdefault(m, {})[v] = float(gmean(sM, lat) / gmean(sE, lat))
+
+    # 15. weather skill and calibration (McGibbon Fig 13/14)
+    fc = {m: json.loads((CLIM / f"forecast-{t}.json").read_text()) for m, t in MODELS.items() if (CLIM / f"forecast-{t}.json").exists()}
+    if fc:
+        f0 = next(iter(fc.values()))
+        vs = f0["vars"]
+        fig, axs = plt.subplots(3, 4, figsize=(14, 8))
+        for j, v in enumerate(["PS", "T_7", "U_3", "surface_precipitation_rate"]):
+            i = vs.index(v)
+            for m, d in fc.items():
+                L = np.arange(1, len(d["rmse_ens_mean"][i]) + 1)
+                axs[0, j].plot(L, d["rmse_ens_mean"][i], color=COL[m], label=f"{m} ens. mean")
+                axs[0, j].plot(L, d["rmse_member"][i], color=COL[m], ls="--", lw=0.9)
+                axs[1, j].plot(L, d["spread_skill"][i], color=COL[m])
+                k_ = list(fc).index(m)
+                axs[2, j].bar(np.arange(len(d["rank_hist"][i])) + 0.8 * k_ / len(fc), d["rank_hist"][i], 0.8 / len(fc), color=COL[m])
+            axs[0, j].set_title(f"{v}: RMSE (dashed: one member)", fontsize=9); axs[1, j].set_title("spread / skill", fontsize=9)
+            axs[1, j].axhline(1, color="#888", lw=0.8); axs[2, j].set_title("rank of E3SM in the ensemble", fontsize=9)
+            axs[2, j].axhline(1 / (len(d["rank_hist"][i])), color="#888", lw=0.8)
+        axs[0, 0].legend(frameon=False, fontsize=7.5)
+        fig.savefig(out / "weather.png"); plt.close(fig)
+        summ["weather"] = {m: {v: {"rmse_d5": d["rmse_ens_mean"][d["vars"].index(v)][4], "crps_d5": d["crps"][d["vars"].index(v)][4],
+                                   "spread_skill_d1": d["spread_skill"][d["vars"].index(v)][0],
+                                   "spread_skill_d5": d["spread_skill"][d["vars"].index(v)][4]} for v in d["vars"]} for m, d in fc.items()}
+
+    # 16. long-term stability (McGibbon Fig 11)
+    rep = {m: load(f"{t}-repeat") for m, t in MODELS.items()}
+    rep = {m: z for m, z in rep.items() if z is not None}
+    if rep:
+        fig, axs = plt.subplots(1, 3, figsize=(13, 3.2))
+        summ["stability"] = {}
+        for m, z in rep.items():
+            for ax, v in zip(axs, ("T_7", "T_0", "specific_total_water_7")):
+                ann = annual(z, v)
+                ax.plot(np.arange(1, len(ann) + 1), ann, color=COL[m], lw=1.2, label=m)
+                summ["stability"].setdefault(m, {})[v] = {"years": len(ann), "first10": float(ann[:10].mean()),
+                                                         "last10": float(ann[-10:].mean()), "trend_per_century": float(np.polyfit(np.arange(len(ann)), ann, 1)[0] * 100)}
+            summ["stability"][m]["blow"] = str(z["blow"])
+        ref10 = annual(e3, "T_7")[list(e3["years"]).index(2010)]
+        axs[0].axhline(ref10, color=COL["E3SM"], lw=1, ls="--")
+        for ax, t in zip(axs, ("near-surface T (K)", "stratospheric T_0 (K)", "lowest-level water")):
+            ax.set_title(f"{t}, repeating 2010 forcing", fontsize=9.5); ax.set_xlabel("year")
+        axs[0].legend(frameon=False, fontsize=8)
+        fig.savefig(out / "stability.png"); plt.close(fig)
+
+    (out / "summary.json").write_text(json.dumps(summ, indent=1, default=float))
+    print(json.dumps({k: summ[k] for k in summ if k not in ("time_mean_rmse", "taylor")}, indent=1, default=float)[:6000])
+
+
+if __name__ == "__main__":
+    main()

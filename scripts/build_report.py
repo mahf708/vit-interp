@@ -1704,6 +1704,108 @@ def emergent_section(out: Path) -> str:
     return "".join(parts)
 
 
+# -- v9: fine-tuning v8 against its raw cold bias ----------------------------------------------
+
+V9 = {"v8": {"run": "f3d-rope", "eval2010": "eval-long-jitter-filter", "decade": ["long-f3d-rope-jit-f", "long-f3d-rope-jit-f-seed1", "long-f3d-rope-jit-f-seed2"],
+             "damped": ["long-v8-jf-smalltop50", "long-v8-jf-smalltop50-s1", "long-v8-jf-smalltop50-s2"]},
+      "v9-ctrl": {"run": "v9-ctrl", "eval2010": "eval-y2010-jf", "decade": [f"long-v9-ctrl-jf-s{s}" for s in range(3)],
+                  "damped": [f"long-v9-ctrl-jf-smalltop50-s{s}" for s in range(3)]},
+      "v9-fix": {"run": "v9-fix", "eval2010": "eval-y2010-jf", "decade": [f"long-v9-fix-jf-s{s}" for s in range(3)],
+                 "damped": [f"long-v9-fix-jf-smalltop50-s{s}" for s in range(3)]}}
+
+
+def _m(run, name):
+    p = RUNS / run / name / "metrics.json"
+    return json.loads(p.read_text()) if p.exists() else None
+
+
+def v9_section(out: Path) -> str:
+    if not (RUNS / "v9-fix" / "metrics.jsonl").exists():
+        return ""
+    parts = ["<h2 id='v9'>v9: fine-tuning v8 against its hidden cold bias</h2>"
+             "<p>The drift analysis (<a href='#v8-drift-cause'>What drives the late drift?</a>) found that v8's raw network "
+             "cools the whole column every step and the energy corrector hides it, and that small-scale noise at the model "
+             "top drives the late warming there. v9 is two continuations of v8, one epoch each (5385 steps, 4 GPUs, "
+             "two 4-hour backfill links), identical except for what the fix arm adds:</p>"
+             "<ul><li><b>v9-ctrl</b>: v8's own rollout recipe, plus the resume fix (a resumed epoch continues its "
+             "permutation instead of replaying its start).</li>"
+             "<li><b>v9-fix</b>: the same, plus (1) a penalty on the raw, pre-corrector global-mean tendency bias of "
+             "temperature and water at each level, averaged over batch and members before squaring "
+             "(<code>--raw-bias-weight 10</code>), (2) ocean surface temperature prescribed between rollout steps, as in "
+             "every free run (<code>--prescribe-ocean-ts</code>), (3) area-weighted CRPS (<code>--crps-area-weighted</code>).</li></ul>"]
+    # raw bias
+    rb = RUNS / "v9-fix" / "raw_bias.json"
+    if rb.exists():
+        r = json.loads(rb.read_text())
+        rows = []
+        for nm, d in r["models"].items():
+            b = np.array(d["T_bias_K_per_6h"]) * 4 * 365
+            rows.append([nm] + [f"{v:+.0f}" for v in b] + [f"{np.mean(np.abs(b)):.0f}"])
+        parts.append("<h3 id='v9-rawbias'>The raw cold bias</h3>"
+                     f"<p>Global-mean error of the network's raw (uncorrected) temperature tendency at each level, averaged over "
+                     f"{next(iter(r['models'].values()))['n']} states of {r['years'].replace(',', ', ')}, in K per year of steps "
+                     "(what it would add up to if nothing took it back):</p>"
+                     + _table(["model", *[f"T_{k}" for k in range(8)], "mean |bias|"], rows))
+    # skill
+    rows = []
+    for nm, cfg in V9.items():
+        e10 = _m(cfg["run"], cfg["eval2010"])
+        blind = [m for y in range(2011, 2016) if (m := _m(cfg["run"], f"eval-y{y}-jf"))]
+        if not e10 and not blind:
+            continue
+        acc = lambda ms, L: " / ".join(f"{np.mean([m['skill'][v][L]['acc'] for m in ms]):.2f}" for v in ACC_VARS)  # noqa: E731
+        crps = lambda ms: f"{np.mean([m['skill']['U_3']['5d']['crps'] for m in ms]):.2f}"  # noqa: E731
+        ss = lambda ms: f"{np.mean([m['skill']['U_3']['5d']['spread_skill'] for m in ms]):.2f}"  # noqa: E731
+        rows.append([nm, acc([e10], "5d") if e10 else "–", acc([e10], "10d") if e10 else "–",
+                     (acc(blind, "5d") + f" <span class='muted'>({len(blind)} y)</span>") if blind else "–",
+                     acc(blind, "10d") if blind else "–", crps(blind) if blind else "–", ss(blind) if blind else "–"])
+    if rows:
+        parts.append("<h3 id='v9-skill'>Forecast skill, 2010 and the blind years 2011–2015</h3>"
+                     "<p>Anomaly correlation (PS / T_7 / U_3 / V_3) of 4-member ensemble means from 8 starts per year, with "
+                     "patch jitter and the seam filter. 2010 chose every checkpoint; 2011–2015 were never seen by any model "
+                     "or any decision.</p>"
+                     + _table(["model", "5-day ACC, 2010", "10-day ACC, 2010", "5-day ACC, 2011–15", "10-day ACC, 2011–15",
+                               "U_3 5-day CRPS, 2011–15", "U_3 spread/skill"], rows))
+    # decade
+    rows = []
+    for nm, cfg in V9.items():
+        for kind, tags in (("", cfg["decade"]), (" + top small-scale damping", cfg["damped"])):
+            fs = [DRIFT / f"{t}.npz" for t in tags if (DRIFT / f"{t}.npz").exists()]
+            if not fs:
+                continue
+            v = []
+            for f in fs:
+                z = np.load(f)
+                n = list(z["names"]); d = z["g_e"] - z["g_t"]
+                last = d[-365:]
+                rr = z["dd_e"] / z["dd_t"]
+                v.append([last[:, n.index(c)].mean() for c in ("T_0", "T_1", "T_3", "T_7")]
+                         + [_hold_days(d, n) / 365, rr[n.index("T_0")], rr[n.index("T_3")]])
+            v = np.array(v)
+            rng = lambda j, fmt="{:+.1f}": (fmt.format(v[:, j].mean()) if len(v) == 1  # noqa: E731
+                                           else f"{fmt.format(v[:, j].min())} to {fmt.format(v[:, j].max())}")
+            rows.append([nm + kind + f" <span class='muted'>({len(fs)})</span>", rng(0), rng(1), rng(2), rng(3),
+                         rng(4, "{:.1f}"), rng(5, "{:.2f}")])
+    if rows:
+        parts.append("<h3 id='v9-decade'>Decade runs</h3>"
+                     "<p>2000–2009 free runs (true forcings, prescribed ocean temperature, correctors, jitter + seam filter), "
+                     "3 noise seeds each, with and without the top-level small-scale damping; errors are global means in "
+                     "the last year (2009).</p>"
+                     + _table(["run (seeds)", "T_0 (K)", "T_1 (K)", "T_3 (K)", "T_7 (K)", "climate holds* (y)",
+                               "T_0 variability ÷ E3SM"], rows)
+                     + "<p><b>What v9-fix buys.</b> The raw-bias penalty cuts the network's hidden cold bias by more than half "
+                       "(mean 41 → 17 K/yr of steps), overshooting to slightly warm at the top and bottom levels. In the decade "
+                       "runs that removes most of v8's late drift in every seed: the model top ends 2009 within +0.5–0.7 K "
+                       "(v8: +2.5–2.8 K), T_1 within 0.2 K (v8: +5 K), the mid-troposphere at −1.1 to −1.2 K (v8: −2 K), the "
+                       "lowest level within 0.2 K. Adding the top-level small-scale damping brings the mid-troposphere to "
+                       "−0.4 to −0.6 K, with day-to-day variability at E3SM's. The control arm shows that the extra epoch alone "
+                       "does much less. The price is small: on the five blind years, 5-day anomaly correlation is unchanged to "
+                       "within 0.01 and 10-day correlation is 0.01–0.02 lower than v8's. v9-fix with the top-level damping is "
+                       "the leading candidate; it is evaluated against E3SM in full on the "
+                       "<a href='evaluation.html'>evaluation page</a>.</p>")
+    return "".join(parts)
+
+
 def _explorer_versions(out: Path) -> None:
     """Put the v1 -> v8 drawings into the architecture explorer (generated by build_arch.py),
     between markers so a rebuild replaces them."""
@@ -1799,7 +1901,7 @@ def build(out: Path) -> None:
                 f'<div class="muted">{"then drifts" if m.get("blowup") else "stable"}</div></div></div>')
     nbs = notebooks_html(out)
     nb_list = "".join(f'<li><a href="{h}">{s}</a>: {html.escape(NB_TITLES.get(s, ""))}</li>' for s, h in nbs)
-    body = f"""<nav class="muted"><a href="#architecture">Architecture</a><a href="training.html">Training</a><a href="#versions">Versions</a><a href="#stability">Stability</a><a href="#decade">Decade runs</a><a href="#threed">3D model</a><a href="#rossby">Rossby waves</a><a href="#circuits">Circuits</a><a href="#inside-v8">Inside v8</a><a href="#emergent">Emergent dynamics</a><a href="#notebooks">Notebooks</a></nav>
+    body = f"""<nav class="muted"><a href="#architecture">Architecture</a><a href="training.html">Training</a><a href="#versions">Versions</a><a href="#stability">Stability</a><a href="#decade">Decade runs</a><a href="#threed">3D model</a><a href="#rossby">Rossby waves</a><a href="#circuits">Circuits</a><a href="#inside-v8">Inside v8</a><a href="#emergent">Emergent dynamics</a><a href="#v9">v9</a><a href="#notebooks">Notebooks</a></nav>
 <h1>Inside a ViT emulator of E3SM</h1>
 <p class="lede">A close-to-vanilla Vision Transformer that steps E3SMv3 (1°, AMIP) forward 6 hours, built to be taken apart for the
 interpretability hackathon: attention heads, circuits (Vi-CD) and physical laws (LAWFUL), with <a href="https://github.com/mahf708/exege">exege</a>. Checkpoints and latent archives are on Hugging Face:
@@ -1826,6 +1928,7 @@ column is the older, laxer criterion (global near-surface temperature off by mor
 {rossby_versions(out)}
 {inside_v8_section(out)}
 {emergent_section(out)}
+{v9_section(out)}
 <h2 id="notebooks">Hackathon notebooks (00–07 executed on {current["v"]["name"]}, 08 on v8)</h2><ul>{nb_list}</ul>
 <p class="muted">Run them on Swing: <code>HACKATHON.md</code> in the vit-interp repository; the exege layers are on the
 <code>mahf708/circuits</code> branch of exege.</p>"""
