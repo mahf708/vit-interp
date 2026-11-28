@@ -482,9 +482,10 @@ def main():
     # 17. SST Green's functions, GFMIP protocol (Wu et al. 2025)
     gd = ROOT / "gfmip" / "v9fix"
     if (gd / "control.npz").exists() and list(gd.glob("warm-*.npz")) and list(gd.glob("cool-*.npz")):
-        ctl = np.load(gd / "control.npz")
+        ctl = np.load(gd / "control.npz")  # 5 years, matching the patch runs
         Nc = float(ctl["annual"].mean())
-        sig_N = float(ctl["annual"][:, 0].std())
+        c10 = gd / "control10.npz"  # interannual noise from the 10-year control's years 1-8 (it departs after year 8)
+        sig_N = float(np.load(c10)["annual"][:8, 0].std()) if c10.exists() else float(ctl["annual"][:, 0].std())
         rec = {}
         for sign in ("warm", "cool"):
             for f in sorted(gd.glob(f"{sign}-*.npz")):
