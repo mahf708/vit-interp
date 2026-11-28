@@ -61,17 +61,18 @@ def years_slice(z, y0, y1):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--out", required=True)
-    p.add_argument("--period", default="2000-2014")
+    p.add_argument("--period", default="2000-2009")
+    p.add_argument("--prefix", default="dec-", help="climate_run tag prefix of the runs to evaluate")
     a = p.parse_args()
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     y0, y1 = (int(x) for x in a.period.split("-"))
-    e3 = np.load(CLIM / "v9fix-s0" / "e3sm.npz")
+    e3 = np.load(CLIM / f"{a.prefix}v9fix-s0" / "e3sm.npz")
     lat, lon = e3["lat"], e3["lon"]
     names = list(e3["names"])
     sl = years_slice(e3, y0, y1)
     ref_m = e3["monthly"][sl].astype(np.float32)
     ref_mean = ref_m.mean(0)
-    runs = {m: [z for s in range(3) if (z := load(f"{t}-s{s}")) is not None] for m, t in MODELS.items()}
+    runs = {m: [z for s in range(3) if (z := load(f"{a.prefix}{t}-s{s}")) is not None] for m, t in MODELS.items()}
     runs = {m: v for m, v in runs.items() if v}
     means = {m: [z["monthly"][sl].astype(np.float32).mean(0) for z in v] for m, v in runs.items()}
     summ: dict = {"period": a.period, "models": list(runs), "seeds": {m: len(v) for m, v in runs.items()}}
@@ -437,24 +438,45 @@ def main():
                                    "spread_skill_d1": d["spread_skill"][d["vars"].index(v)][0],
                                    "spread_skill_d5": d["spread_skill"][d["vars"].index(v)][4]} for v in d["vars"]} for m, d in fc.items()}
 
-    # 16. long-term stability (McGibbon Fig 11)
-    rep = {m: load(f"{t}-repeat") for m, t in MODELS.items()}
-    rep = {m: z for m, z in rep.items() if z is not None}
-    if rep:
-        fig, axs = plt.subplots(1, 3, figsize=(13, 3.2))
-        summ["stability"] = {}
-        for m, z in rep.items():
-            for ax, v in zip(axs, ("T_7", "T_0", "specific_total_water_7")):
-                ann = annual(z, v)
-                ax.plot(np.arange(1, len(ann) + 1), ann, color=COL[m], lw=1.2, label=m)
-                summ["stability"].setdefault(m, {})[v] = {"years": len(ann), "first10": float(ann[:10].mean()),
-                                                         "last10": float(ann[-10:].mean()), "trend_per_century": float(np.polyfit(np.arange(len(ann)), ann, 1)[0] * 100)}
-            summ["stability"][m]["blow"] = str(z["blow"])
-        ref10 = annual(e3, "T_7")[list(e3["years"]).index(2010)]
-        axs[0].axhline(ref10, color=COL["E3SM"], lw=1, ls="--")
-        for ax, t in zip(axs, ("near-surface T (K)", "stratospheric T_0 (K)", "lowest-level water")):
-            ax.set_title(f"{t}, repeating 2010 forcing", fontsize=9.5); ax.set_xlabel("year")
+    # 16. long-term stability (McGibbon Fig 11): 100-year runs repeating 2010 (annual means from their logs), and
+    # the year-by-year global-mean error of the 16-year (2000-2015) free runs
+    import re
+    logs = {}
+    for f in sorted(CLIM.glob("repeat-log-*.txt")):
+        txt = f.read_text()
+        tag = re.search(r"TAG=([a-z0-9-]+)", txt)
+        m_ = re.findall(r"year (\d+)/100 \(2010\) done.*T_0 ([\d.]+) T_7 ([\d.]+)", txt)
+        if not m_:
+            continue
+        lab = {"65799": "v9-fix", "65802": "v9-fix + top damping", "65803": "v8"}.get(f.stem.split("-")[-1], f.stem)
+        logs[lab] = np.array([[int(y), float(t0), float(t7)] for y, t0, t7 in m_])
+    full = {m: load(f"{t}-s0") for m, t in MODELS.items()}
+    full = {m: z for m, z in full.items() if z is not None}
+    e3f = np.load(CLIM / "v9fix-s0" / "e3sm.npz") if (CLIM / "v9fix-s0" / "e3sm.npz").exists() else None
+    if logs or (full and e3f is not None):
+        fig, axs = plt.subplots(1, 3, figsize=(15, 3.4))
+        summ["stability"] = {"repeat": {}, "free16": {}}
+        ref10 = annual(e3, "T_7")[list(e3["years"]).index(2009)] if 2009 in list(e3["years"]) else None
+        for m, L in logs.items():
+            axs[0].plot(L[:, 0], L[:, 2], color=COL[m], lw=1.4, label=m)
+            axs[1].plot(L[:, 0], L[:, 1], color=COL[m], lw=1.4, label=m)
+            dep = L[np.abs(L[:, 2] - L[:5, 2].mean()) > 2]
+            summ["stability"]["repeat"][m] = {"years_run": int(L[-1, 0]), "T_7_first5": float(L[:5, 2].mean()),
+                                              "T_7_last": float(L[-1, 2]), "T_0_last": float(L[-1, 1]),
+                                              "departs_2K_year": int(dep[0, 0]) if len(dep) else None}
+        for ax, t in zip(axs[:2], ("near-surface T_7 (K)", "model-top T_0 (K)")):
+            ax.set_title(f"{t}, repeating 2010 forcing", fontsize=9.5); ax.set_xlabel("year of the run")
         axs[0].legend(frameon=False, fontsize=8)
+        if e3f is not None:
+            for m, z in full.items():
+                d = annual(z, "T_3") - annual(e3f, "T_3")[: len(annual(z, "T_3"))]
+                yy = np.array(e3f["years"])[: len(d)]
+                axs[2].plot(yy, d, "-o", ms=3, color=COL[m], label=m)
+                summ["stability"]["free16"][m] = {"T_3_err_by_year": [round(float(x), 2) for x in d],
+                                                  "T_7_err_by_year": [round(float(x), 2) for x in annual(z, "T_7") - annual(e3f, "T_7")[: len(d)]],
+                                                  "years": [int(x) for x in yy]}
+            axs[2].axhline(0, color="#888", lw=0.8)
+            axs[2].set_title("16-year free runs (seed 0): global T_3 error (K)", fontsize=9.5); axs[2].set_xlabel("year")
         fig.savefig(out / "stability.png"); plt.close(fig)
 
     # 17. SST Green's functions, GFMIP protocol (Wu et al. 2025)
