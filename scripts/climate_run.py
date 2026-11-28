@@ -2,7 +2,7 @@
 the same code), the diagnostics used by the ACE evaluation papers (Duncan et al. 2024; Wu et al. 2025, 2026;
 Clark et al. 2025; McGibbon et al. 2026):
 
-  monthly means      every prognostic and diagnostic channel + net TOA radiation (float16)
+  monthly means      every prognostic and diagnostic channel + net TOA radiation (float32)
   daily means        precipitation, FLUT, U_7, U_2, V_7 in 25S-25N (float16); 10S-10N precipitation (Hovmoller)
   histograms         daily-mean precipitation (global, tropical ocean 10S-10N, CONUS), 400 log bins
   spectra            spherical power spectrum of daily-mean precipitation (time mean)
@@ -42,7 +42,7 @@ class Acc:
     """Accumulators for one source (emulator or E3SM)."""
 
     def __init__(self, names, lat, lon, landfrac, ocnfrac, dev):
-        self.names, self.dev = names, dev
+        self.names, self.dev, self.light = names, dev, False
         self.lat, self.lon = lat, lon
         self.C = len(names) + 1  # + net TOA
         self.mon_sum = torch.zeros(self.C, len(lat), len(lon), device=dev, dtype=torch.float64)
@@ -85,7 +85,8 @@ class Acc:
         self.spec_sum = s if self.spec_sum is None else self.spec_sum + s
         self.spec_n += 1
         idx = [self.names.index(f) for f in BANDF]
-        self.daily_band.append(d[idx][:, torch.as_tensor(self.band, device=d.device)].half().cpu().numpy())
+        if not self.light:
+            self.daily_band.append(d[idx][:, torch.as_tensor(self.band, device=d.device)].half().cpu().numpy())
         self.daily_eq.append(p[torch.as_tensor(self.eq, device=d.device)].mean(0).float().cpu().numpy())
         return d
 
@@ -121,6 +122,7 @@ def main():
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--damp-small-top", type=float, default=0.0)
     p.add_argument("--truth", action="store_true", help="also accumulate E3SM over the same years")
+    p.add_argument("--light", action="store_true", help="skip monthly maps and daily tropical bands (stability runs)")
     p.add_argument("--out", required=True)
     a = p.parse_args()
     torch.manual_seed(a.seed)
@@ -152,6 +154,8 @@ def main():
     ip, iflut, isw = names.index("surface_precipitation_rate"), names.index("FLUT"), names.index("top_of_atmos_upward_shortwave_flux")
     isol, iphis = all_names.index("SOLIN"), all_names.index("PHIS")
     sfc = {n: names.index(n) for n in ("FSDS", "surface_upward_shortwave_flux", "FLDS", "surface_upward_longwave_flux", "LHFLX", "SHFLX")}
+    for A in src.values():
+        A.light = a.light
     if a.repeat is not None:
         years = [a.repeat] * a.n_years
     else:
@@ -212,7 +216,8 @@ def main():
                 if day_in_month == MONTH_DAYS[month]:
                     for s in src:
                         A = src[s]
-                        A.monthly.append((A.mon_sum / max(A.mon_n, 1)).half().cpu().numpy())
+                        if not a.light:
+                            A.monthly.append((A.mon_sum / max(A.mon_n, 1)).float().cpu().numpy())
                         A.mon_sum.zero_(); A.mon_n = 0
                     day_in_month, month = 0, month + 1
         last_forcing = _to(dev, arr[-1][None, N_PROG:N_ALL])

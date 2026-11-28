@@ -457,6 +457,87 @@ def main():
         axs[0].legend(frameon=False, fontsize=8)
         fig.savefig(out / "stability.png"); plt.close(fig)
 
+    # 17. SST Green's functions, GFMIP protocol (Wu et al. 2025)
+    gd = ROOT / "gfmip" / "v9fix"
+    if (gd / "control.npz").exists() and list(gd.glob("warm-*.npz")) and list(gd.glob("cool-*.npz")):
+        ctl = np.load(gd / "control.npz")
+        Nc = float(ctl["annual"].mean())
+        sig_N = float(ctl["annual"][:, 0].std())
+        rec = {}
+        for sign in ("warm", "cool"):
+            for f in sorted(gd.glob(f"{sign}-*.npz")):
+                z = np.load(f)
+                for k, nm in enumerate(z["names"]):
+                    rec.setdefault(str(nm), {"phi0": float(z["phi0"][k]), "theta0": float(z["theta0"][k])})
+                    rec[str(nm)][sign] = {"dN": float(z["annual"][:, k].mean() - Nc), "mean_dsst": float(z["mean_dsst"][k]),
+                                          "tmap": z["tmap"][k]}
+        ps_ = [r for r in rec.values() if "warm" in r and "cool" in r]
+        sens = {"warm": [], "cool": [], "avg": []}
+        for r in ps_:
+            w_, c_ = r["warm"], r["cool"]
+            sens["warm"].append(w_["dN"] / w_["mean_dsst"])
+            sens["cool"].append(c_["dN"] / c_["mean_dsst"])
+            sens["avg"].append((w_["dN"] - c_["dN"]) / (w_["mean_dsst"] - c_["mean_dsst"]))
+        yp = np.load(sorted(gd.glob("warm-*.npz"))[0])["annual"].shape[0]
+        mdsst = np.median([r["warm"]["mean_dsst"] for r in ps_])
+        sig_av = sig_N * np.sqrt(2 / yp) / abs(2 * mdsst)
+        fig, axs = plt.subplots(1, 3, figsize=(15, 3.6))
+        for ax, k in zip(axs, ("warm", "cool", "avg")):
+            v = np.array(sens[k])
+            sc = ax.scatter([r["theta0"] for r in ps_], [r["phi0"] for r in ps_], c=v, cmap="RdBu_r", vmin=-30, vmax=30, s=110, marker="s")
+            sig = np.abs(v) > 2 * (sig_av if k == "avg" else sig_av * np.sqrt(2))
+            ax.scatter(np.array([r["theta0"] for r in ps_])[sig], np.array([r["phi0"] for r in ps_])[sig], facecolors="none", edgecolors="k", s=110, marker="s", lw=0.8)
+            ax.set_xlim(0, 360); ax.set_ylim(-75, 75)
+            ax.set_title({"warm": "+2 K patches", "cool": "−2 K patches", "avg": "average of warm and cool"}[k]
+                         + " : dN/dSST (W m⁻² K⁻¹)", fontsize=9.5)
+        fig.colorbar(sc, ax=axs.tolist(), shrink=0.85)
+        fig.savefig(out / "gfmip_sensitivity.png"); plt.close(fig)
+        # three example patches (tropical ascent 0N 140E, subsidence 20S 260E, extratropical 40N 180E)
+        ex = []
+        for la_, lo_ in ((0, 140), (-20, 260), (40, 180)):
+            r = min(ps_, key=lambda q: (q["phi0"] - la_) ** 2 + ((q["theta0"] - lo_ + 180) % 360 - 180) ** 2)
+            ex.append(r)
+        fig, axs = plt.subplots(1, 3, figsize=(15, 3.2))
+        for ax, r in zip(axs, ex):
+            mp = r["warm"]["tmap"] - ctl["tmap"][0]
+            ax.pcolormesh(lon, lat, mp, cmap="RdBu_r", vmin=-15, vmax=15, shading="auto")
+            ax.plot(r["theta0"], r["phi0"], "k+", ms=10)
+            ax.set_title(f"+2 K at {r['phi0']:.0f}°, {r['theta0']:.0f}°E: ΔN map, global {r['warm']['dN']:+.2f} W/m²", fontsize=9)
+            ax.set_xticks([]); ax.set_yticks([])
+        fig.savefig(out / "gfmip_examples.png"); plt.close(fig)
+        # historical reconstruction of E3SM's annual net TOA anomalies from SST anomalies at the patch centres
+        e3all = e3["monthly"].astype(np.float32)
+        nyr = e3all.shape[0] // 12
+        its_ = names.index("TS"); inet = names.index("net_TOA_down")
+        ann_ts = e3all[:, its_].reshape(nyr, 12, 180, 360).mean(1)
+        ann_N = gmean(e3all[:, inet].reshape(nyr, 12, 180, 360).mean(1), lat)
+        clim_ts = ann_ts.mean(0)
+        recon = np.zeros(nyr)
+        for r in ps_:
+            ii = int(np.abs(lat - r["phi0"]).argmin()); jj = int(np.abs(lon - r["theta0"]).argmin())
+            dNav = 0.5 * (r["warm"]["dN"] - r["cool"]["dN"])
+            recon += (ann_ts[:, ii, jj] - clim_ts[ii, jj]) * dNav / 2.0
+        tgt = ann_N - ann_N.mean()
+        emuN = {m: gmean(runs[m][0]["monthly"][: 12 * nyr, inet].astype(np.float32).reshape(nyr, 12, 180, 360).mean(1), lat) for m in runs}
+        fig, ax = plt.subplots(figsize=(8, 3.2))
+        yy = np.array(e3["years"])[:nyr]
+        ax.plot(yy, tgt, color=COL["E3SM"], lw=2, label="E3SM AMIP (target)")
+        ax.plot(yy, recon - recon.mean(), color=COL["v9-fix"], lw=1.6, ls="--", label="v9-fix Green's functions × E3SM SST")
+        for m, e in emuN.items():
+            ax.plot(yy, e - e.mean(), color=COL[m], lw=1, alpha=0.7, label=f"{m} AMIP free run")
+        ax.set_ylabel("net TOA anomaly (W/m²)"); ax.legend(frameon=False, fontsize=8)
+        fig.savefig(out / "gfmip_reconstruction.png"); plt.close(fig)
+        summ["gfmip"] = {"model": "v9-fix", "n_patches": len(ps_), "patch_years": int(yp), "sigma_N": sig_N,
+                         "sigma_avg_W_m2_K": float(sig_av), "control_N": Nc,
+                         "frac_significant_avg": float(np.mean(np.abs(sens["avg"]) > 2 * sig_av)),
+                         "warm_cool_corr": float(np.corrcoef(sens["warm"], sens["cool"])[0, 1]),
+                         "examples": [{"phi0": r["phi0"], "theta0": r["theta0"], "dN_warm": r["warm"]["dN"]} for r in ex],
+                         "reconstruction": {"corr_with_E3SM": float(np.corrcoef(recon, tgt)[0, 1]),
+                                            "rmse": float(np.sqrt(((recon - recon.mean() - tgt) ** 2).mean())),
+                                            "std_recon": float(recon.std()), "std_target": float(tgt.std()),
+                                            "trend_recon_per_decade": float(np.polyfit(yy, recon, 1)[0] * 10),
+                                            "trend_target_per_decade": float(np.polyfit(yy, tgt, 1)[0] * 10)}}
+
     (out / "summary.json").write_text(json.dumps(summ, indent=1, default=float))
     print(json.dumps({k: summ[k] for k in summ if k not in ("time_mean_rmse", "taylor")}, indent=1, default=float)[:6000])
 
