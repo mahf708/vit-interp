@@ -150,7 +150,7 @@ def main():
                         "gain on a planted near-grid-scale meridional wave (the mode behind the 10-13-year runaway)")
     p.add_argument("--ripple-kappa", type=float, default=0.01, help="required damping per step of the planted wave")
     p.add_argument("--ripple-amp", type=float, default=0.05, help="planted amplitude, in units of each channel's std")
-    p.add_argument("--ripple-periods", default="2.5,3.2", help="range of the planted meridional period (grid rows)")
+    p.add_argument("--ripple-periods", default="2.6,2.9", help="range of the planted meridional period (grid rows)")
     p.add_argument("--raw-bias-weight", type=float, default=0.0,
                    help="v9: penalize the network's raw (pre-corrector) global-mean T and water tendency bias per "
                         "level, averaged over the batch and members before squaring (0: off)")
@@ -285,11 +285,16 @@ def main():
     lat_t = torch.as_tensor(np.asarray(meta["lat"]), dtype=torch.float32, device=dev)
     lon_t = torch.deg2rad(torch.as_tensor(np.asarray(meta["lon"]), dtype=torch.float32, device=dev))
 
+    ripple_groups = [[i for i, nm in enumerate(PROG_NAMES) if nm.rsplit("_", 1)[0] == v]
+                     for v in ("T", "U", "V", "specific_total_water")]
+
     def ripple_loss(x):
         """Plant a random wave of meridional period P in [p0, p1] rows and zonal wavenumber 5-40 (tapered poleward
-        of 50 deg) in every level of T, U, V, water at amplitude ripple_amp * std; step the raw network (noise zero,
-        no jitter, no correctors) from x and x + delta in ONE batched forward, and return
-        (W * relu(g - (1 - kappa)), g) with g the gain of the next state projected on delta (normalized units)."""
+        of 50 deg) at amplitude ripple_amp * std in every level of ONE variable (T, U, V or water: batch element b
+        gets variable b mod 4, shifted each call); step the raw network (noise zero, no jitter, no correctors) from
+        x and x + delta in one batched forward, and return (W * mean relu(g - (1 - kappa)), max g) with g each
+        element's gain of the next state projected on its plant (normalized units). Per variable, because V alone
+        is amplified at 2.7-2.8 rows while T and water are damped there (scripts/ripple_probe.py)."""
         B, H = x.shape[0], x.shape[-2]
         p0, p1 = (float(v) for v in a.ripple_periods.split(","))
         P = p0 + (p1 - p0) * torch.rand(B, 1, 1, device=dev)
@@ -298,9 +303,12 @@ def main():
         rows = torch.arange(H, device=dev, dtype=torch.float32)[None, :, None]
         taper = torch.clamp((60.0 - lat_t.abs()) / 10.0, 0, 1)[None, :, None]
         wave = torch.cos(2 * np.pi * rows / P + ph[:, 0]) * torch.cos(k * lon_t[None, None, :] + ph[:, 1]) * taper  # (B,H,W)
-        std = em.std[:, atm_idx]  # (1, 32, 1, 1) physical
-        delta = torch.zeros_like(x[:, :N_PROG])
-        delta[:, atm_idx] = a.ripple_amp * std * wave[:, None]
+        ripple_loss.calls = getattr(ripple_loss, "calls", 0) + 1
+        mask = torch.zeros(B, N_PROG, 1, 1, device=dev)
+        for b in range(B):
+            mask[b, ripple_groups[(b + ripple_loss.calls + rank) % 4]] = 1.0
+        std = em.std[:, :N_PROG]
+        delta = a.ripple_amp * std * wave[:, None] * mask
         xx = torch.cat([x, torch.cat([x[:, :N_PROG] + delta, x[:, N_PROG:]], 1)], 0)
         noise = None
         if cfg.noise_dim:
@@ -308,10 +316,10 @@ def main():
         with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=dev.type == "cuda"):
             d = fwd(em.normalize(xx), noise=noise)
         nxt, _ = em.physical(xx, d)
-        resp = (nxt[B:] - nxt[:B])[:, atm_idx].float() / std  # normalized response of the next state
-        dn = delta[:, atm_idx] / std
+        resp = (nxt[B:] - nxt[:B]).float() / std * mask
+        dn = delta / std
         g = (resp * dn * em.area_w).sum((1, 2, 3)) / (dn * dn * em.area_w).sum((1, 2, 3))
-        return a.ripple_weight * torch.relu(g - (1 - a.ripple_kappa)).mean(), g.detach().mean()
+        return a.ripple_weight * torch.relu(g - (1 - a.ripple_kappa)).mean(), g.detach().max()
 
     def predict(x, ref=None, forcing_next=None):
         """physical (B, 39, H, W) -> (next prog physical, normalized output, ref dry mass).
@@ -506,7 +514,7 @@ def main():
                 dt = (time.time() - t0) / seen
                 log(f"ep {epoch} step {step} loss {loss.item():.4f} gnorm {gn.item():.3f} "
                     f"lr {sched.get_last_lr()[0]:.2e} {dt:.3f}s/step"
-                    + (f" ripple gain {ripple_g:.5f}" if a.ripple_weight else ""))
+                    + (f" ripple max gain {ripple_g:.5f}" if a.ripple_weight else ""))
             if a.save_every_min and (time.time() - t_saved) / 60 > a.save_every_min:
                 save("latest.pt")
                 t_saved = time.time()
