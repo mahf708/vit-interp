@@ -89,18 +89,22 @@ class Emulator(nn.Module):
         return x[:, :N_PROG] + d[:, :N_PROG].float() * self.res_std, d
 
     def step_corrected(self, x, ref_dry_mass=None, hooks=None, cache=None, names=None, forcing_next=None,
-                       noise=None, generator=None, jitter=None):
+                       noise=None, generator=None, jitter=None, pre=None):
         """One step through the corrector (if attached): (next prog, diagnostics, ref_dry_mass).
-        ``forcing_next`` (B, 5, H, W): forcings at the output time (ACE's energy budget uses them)."""
+        ``forcing_next`` (B, 5, H, W): forcings at the output time (ACE's energy budget uses them).
+        ``pre``: optional fn(prev_prog, next_prog) -> next_prog applied before the corrector (v10's filters)."""
         d = self._net(x, hooks, cache, names, noise, generator, jitter)
         nxt, diag = self.physical(x, d)
+        if pre is not None:
+            nxt = pre(x[:, :N_PROG], nxt)
         if self.corrector is not None:
             nxt, diag, ref_dry_mass = self.corrector(x[:, :N_ALL], nxt, diag, ref_dry_mass, forcing_next)
         return nxt, diag, ref_dry_mass
 
     @torch.no_grad()
     def rollout(self, traj, n_steps: int, prescribe_ocean_ts: bool = True, hooks_at=None, record=None,
-                correct: bool = False, seed: int | None = None, smooth=None, jitter=None):
+                correct: bool = False, seed: int | None = None, smooth=None, jitter=None,
+                state_filter=None, smooth_first: bool = False):
         """traj: (B, T>=n_steps+1, C, H, W) physical truth (forcings are read from it).
 
         hooks_at: optional fn(step) -> hooks dict.  record: optional set of hook names to
@@ -111,12 +115,21 @@ class Emulator(nn.Module):
         correctors, before ocean TS is prescribed); recommended for runs longer than a few weeks.
         jitter: a ``vit_interp.filters.PatchJitter`` (per-step sub-patch grid shifts); with
         ``smooth``, what keeps v7's climate realistic for 6.6-10 years. Hooks then see the shifted grid.
+        state_filter: a ``vit_interp.filters.StateDissipation`` applied to the new state before the correctors;
+        smooth_first: apply ``smooth`` before the correctors too (v10: both, so the budgets close on the filtered state).
         """
         gen = None
         if seed is not None and self.cfg.noise_dim:
             gen = torch.Generator(device=traj.device).manual_seed(int(seed))
         state = traj[:, 0, :N_PROG]
         out, caches, ref = [state], [], None
+
+        def pre(prev, nxt):
+            if smooth is not None and smooth_first:
+                nxt = smooth.apply(prev, nxt)
+            return state_filter(nxt) if state_filter is not None else nxt
+
+        use_pre = state_filter is not None or (smooth is not None and smooth_first)
         for t in range(n_steps):
             x = torch.cat([state, traj[:, t, N_PROG:N_ALL]], 1)
             cache = {} if record is not None else None
@@ -124,10 +137,12 @@ class Emulator(nn.Module):
             if correct and self.corrector is not None:
                 state, _, ref = self.step_corrected(x, ref, hooks=hooks, cache=cache, names=record,
                                                     forcing_next=traj[:, t + 1, N_PROG:N_ALL],
-                                                    generator=gen, jitter=jitter)
+                                                    generator=gen, jitter=jitter, pre=pre if use_pre else None)
             else:
                 state, _ = self.step(x, hooks=hooks, cache=cache, names=record, generator=gen, jitter=jitter)
-            if smooth is not None:
+                if use_pre:
+                    state = pre(x[:, :N_PROG], state)
+            if smooth is not None and not smooth_first:
                 state = smooth.apply(x[:, :N_PROG], state)
             if prescribe_ocean_ts:  # AMIP: SST is a boundary condition
                 ocean = traj[:, t + 1, OCNFRAC] > 0.5

@@ -45,6 +45,8 @@ def main():
                    help="scale-selective damping: remove this fraction of the increment's small-scale part "
                         "(what a kc=30, 2-pass smoother takes out); --damp-small-top for the top levels")
     p.add_argument("--damp-small-top", type=float, default=None)
+    p.add_argument("--state-diss", type=float, default=None,
+                   help="StateDissipation eps (default: the checkpoint's inference recipe; v10 = 0.02; 0 = off)")
     p.add_argument("--ablate", default="",
                    help="components to mean-ablate at every step, e.g. L7H3,L6MLP (an intervention test)")
     p.add_argument("--ablate-scale", type=float, default=0.0,
@@ -86,7 +88,16 @@ def main():
             return f
         hooks = {k: make(v) for k, v in by.items()}
         print("ablating", a.ablate, "keep", keep, flush=True)
-    step = Stepper(em, dev, smooth, PatchJitter(em.cfg.patch, a.jitter) if a.jitter else None, hooks)
+    from vit_interp.filters import inference_state_filter
+    inf = dict(ck.get("inference") or {})  # a release's inference recipe (v10: state dissipation, filter first)
+    if a.state_diss is not None:
+        inf["state_diss"] = a.state_diss
+        inf["filter_first"] = True
+    sfilt = inference_state_filter(inf, lat, dev)
+    if sfilt is not None:
+        print("state dissipation eps", inf["state_diss"], "(seam filter before the correctors)", flush=True)
+    step = Stepper(em, dev, smooth, PatchJitter(em.cfg.patch, a.jitter) if a.jitter else None, hooks,
+                   smooth_first=bool(inf.get("filter_first")), state_filter=sfilt)
     scale = None
     if a.damp or a.damp_top:
         sc = torch.full((N_PROG,), 1.0 - a.damp)

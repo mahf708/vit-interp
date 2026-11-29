@@ -256,8 +256,9 @@ def attach(em, ck: dict, meta: dict, flags: str | None = None):
     if not names:
         em.corrector = None
         return em
+    heat = (ck.get("inference") or {}).get("unaccounted_heating", args.get("unaccounted_heating", 0.0))
     cfg = CorrectorConfig(**{k: k in names for k in ("dry_air", "positive", "moisture", "energy")},
-                          unaccounted_heating=float(args.get("unaccounted_heating", 0.0)))
+                          unaccounted_heating=float(heat))
     ak, bk = vertical_coordinate(meta)
     dev = next(em.parameters()).device
     em.corrector = Corrector(cfg, meta["lat"], ak, bk, diag_names=diag_names_of(ck)).to(dev)

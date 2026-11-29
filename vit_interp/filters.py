@@ -125,3 +125,21 @@ class StateDissipation(torch.nn.Module):
         out = state.clone()
         out[:, self.idx] = (x - corr).to(state.dtype)
         return out
+
+
+STATE_DISS_VARS = ("T", "U", "V", "specific_total_water")
+
+
+def inference_state_filter(inference: dict | None, lat, device=None):
+    """The state filter a checkpoint asks for at inference (``ck["inference"]``, e.g. v10's
+    ``{"state_diss": 0.02, "filter_first": True}``): a StateDissipation on every level of T, U, V and
+    water, or None."""
+    eps = float((inference or {}).get("state_diss") or 0.0)
+    if not eps:
+        return None
+    from .data import PROG_NAMES
+
+    vs = tuple((inference or {}).get("state_diss_vars") or STATE_DISS_VARS)
+    ch = [i for i, n in enumerate(PROG_NAMES) if "_" in n and n.rsplit("_", 1)[1].isdigit() and n.rsplit("_", 1)[0] in vs]
+    f = StateDissipation(lat, ch, eps)
+    return f.to(device) if device is not None else f

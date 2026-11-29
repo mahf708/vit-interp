@@ -1,0 +1,12 @@
+#!/bin/bash
+# qsub -q backfill -v CKPT=...,WHAT=sweep,ARGS="--var V" scripts/ripple_probe.pbs
+#PBS -A E3SM
+#PBS -q gpu
+#PBS -N ripple
+#PBS -l select=1:ngpus=1
+#PBS -l walltime=04:00:00
+#PBS -j oe
+#PBS -o logs/
+set -euo pipefail
+cd "${PBS_O_WORKDIR:-$HOME/vit-interp}"
+cd scripts && ../.venv/bin/python ripple_probe.py ${WHAT:-sweep} --ckpt "$CKPT" ${ARGS:-} --out /lcrc/globalscratch/ac.ngmahfouz/vit-interp/runs/v9-fix/lab/ripple

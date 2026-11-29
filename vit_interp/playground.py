@@ -113,6 +113,7 @@ def load(ckpt: str | Path | None = None, device: str | None = None, data: str = 
 
     attach(em, ck, meta(data), correct)
     em.trained_jitter = bool((ck.get("args") or {}).get("train_jitter"))
+    em.inference = dict(ck.get("inference") or {})  # how the release is meant to be run (v10: state dissipation)
     print(f"loaded {path} (epoch {ck.get('epoch')}, step {ck.get('step')}) on {device}")
     return em, meta(data)
 
@@ -174,7 +175,9 @@ def rollout(em, t: str | int = 0, steps: int = 20, year: int = 2010, correct: bo
     off for shorter ones (it costs ~0.01-0.02 of 5-day anomaly correlation). ``jitter`` shifts the
     patch grid by a sub-patch offset each step (``vit_interp.filters.PatchJitter``); the default
     turns it on with the filter for models trained with it (v6, v7): v7 with both runs a
-    realistic climate for 6.6-10 years (3 seeds). On other models jitter alone makes runs worse."""
+    realistic climate for 6.6-10 years (3 seeds). On other models jitter alone makes runs worse.
+    Checkpoints with an inference recipe (v10) also get it: the state dissipation every step, and the seam
+    filter applied before the correctors; with it v10 holds a steady climate for 50+ years."""
     if smooth is None:
         smooth = steps > 40
     if jitter is None:
@@ -191,7 +194,12 @@ def rollout(em, t: str | int = 0, steps: int = 20, year: int = 2010, correct: bo
         from .filters import PatchJitter
 
         jit = PatchJitter(em.cfg.patch, "cycle16")
-    states, _ = em.rollout(tr, steps, correct=correct, seed=seed, smooth=filt, jitter=jit)
+    from .filters import inference_state_filter
+
+    inf = getattr(em, "inference", {}) or {}
+    sf = inference_state_filter(inf, meta()["lat"], dev)
+    states, _ = em.rollout(tr, steps, correct=correct, seed=seed, smooth=filt, jitter=jit, state_filter=sf,
+                           smooth_first=bool(inf.get("filter_first")))
     return states[0].cpu(), tr[0, :, :N_PROG].cpu()
 
 

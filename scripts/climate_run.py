@@ -125,6 +125,9 @@ def main():
     p.add_argument("--jitter", default="cycle16", help="patch jitter mode: cycle16, cycle16d, lon, random")
     p.add_argument("--seam-shapiro", type=int, default=1, help="1-2-1 latitude passes in the seam filter")
     p.add_argument("--filter-first", action="store_true", help="seam filter before the correctors")
+    p.add_argument("--no-inference-recipe", action="store_true", help="ignore the checkpoint's inference recipe")
+    p.add_argument("--unaccounted-heating", type=float, default=None,
+                   help="override the checkpoint's energy-corrector unaccounted heating (W/m2)")
     p.add_argument("--state-diss", type=float, default=0.0,
                    help="eps of the 8th-order meridional state dissipation (filters.StateDissipation), before the correctors")
     p.add_argument("--state-diss-vars", default="T,U,V,specific_total_water", help="atmospheric variables it acts on")
@@ -139,6 +142,14 @@ def main():
     em, ck = Emulator.load(resolve_checkpoint(a.ckpt), Stats(DATA), lat, map_location=dev)
     em = em.to(dev).eval()
     attach(em, ck, meta)
+    inf = ck.get("inference") or {}
+    if inf.get("state_diss") and not a.state_diss and not a.no_inference_recipe:  # a release's recipe (v10)
+        a.state_diss, a.filter_first = float(inf["state_diss"]), bool(inf.get("filter_first", True))
+        print("inference recipe from the checkpoint:", inf, flush=True)
+    if a.unaccounted_heating is not None:
+        import dataclasses
+        em.corrector.cfg = dataclasses.replace(em.corrector.cfg, unaccounted_heating=a.unaccounted_heating)
+        print("unaccounted heating", em.corrector.cfg.unaccounted_heating, "W/m2", flush=True)
     dnames = diag_names_of(ck)
     names = PROG_NAMES + dnames
     all_names = meta["names"]

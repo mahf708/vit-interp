@@ -56,6 +56,38 @@ def clim(a):
     print("wrote clim_forcing.npz", flush=True)
 
 
+def official(a):
+    """Interpolate the official GFMIP +2 K patch anomalies (gfmip.org, 'patches' file: 109 patches, monthly, regular
+    1 deg grid) to the data grid's latitudes; save official_patches.npz (names, phi0, theta0, anom (P, 12, H, W) f16)."""
+    import re
+
+    import netCDF4
+
+    meta = json.loads((Path(DATA) / "meta.json").read_text())
+    lat = np.asarray(meta["lat"])
+    d = netCDF4.Dataset(a.src)
+    olat = np.asarray(d.variables["latitude"][:], dtype=np.float64)
+    cen = []
+    for n in d.variables:
+        m = re.match(r"sst_patch_([\d.]+)E_(-?[\d.]+)N_2K_anomaly$", n)
+        if m:
+            cen.append((float(m.group(2)), float(m.group(1)), n))
+    cen.sort()
+    out = np.zeros((len(cen), 12, len(lat), 360), np.float16)
+    for k, (_, _, n) in enumerate(cen):
+        x = np.ma.filled(d.variables[n][:].astype(np.float64), 0.0)
+        x[~np.isfinite(x) | (np.abs(x) > 100)] = 0.0
+        for mth in range(12):  # linear interpolation in latitude, column by column (longitudes already match)
+            out[k, mth] = np.stack([np.interp(lat, olat, x[mth, :, j]) for j in range(x.shape[-1])], 1)
+        print("patch", k, n, flush=True)
+    np.savez(Path(a.out) / "official_patches.npz", names=np.array([c[2] for c in cen]), phi0=np.array([c[0] for c in cen]),
+             theta0=np.array([c[1] for c in cen]), anom=out)
+    print("wrote official_patches.npz", len(cen), "patches", flush=True)
+
+
+MONTH_OF_ROW = np.repeat(np.arange(12), 4 * np.array([31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]))  # noleap, 6-hourly
+
+
 def run(a):
     import torch
 
@@ -74,21 +106,35 @@ def run(a):
     c = dict(np.load(root / "clim_forcing.npz"))  # read every array once (NpzFile re-reads on each access)
     ocean = c["OCNFRAC"].mean(0) > 0.5
     icefree = c["ICEFRAC"].max(0) < 0.001
-    patches = patch_list(lat, lon, ocean & icefree)
+    if a.official:  # the official GFMIP patches (monthly anomalies), from `gfmip.py official`
+        op = np.load(root / "official_patches.npz")
+        patches = [(float(op["phi0"][i]), float(op["theta0"][i]), None) for i in range(len(op["names"]))]
+    else:
+        patches = patch_list(lat, lon, ocean & icefree)
     if a.control:
-        sel, dsst = [("control", 0, 0)], np.zeros((1, 180, 360), np.float32)
+        sel, dsst = [("control", 0, 0)], np.zeros((1, 1, 180, 360), np.float32)
     else:
         i0, i1 = (int(x) for x in a.patches.split("-"))
         idx = list(range(i0, min(i1 + 1, len(patches))))
         sel = [(f"p{i:03d}", patches[i][0], patches[i][1]) for i in idx]
-        dsst = np.stack([a.sign * A_P * patches[i][2] for i in idx])
+        if a.official:
+            dsst = np.stack([a.sign * op["anom"][i].astype(np.float32) for i in idx])  # (B, 12, H, W), +-2 K at the centre
+        else:
+            dsst = np.stack([a.sign * A_P * patches[i][2] for i in idx])[:, None]  # (B, 1, H, W)
     B = len(sel)
     em, ck = Emulator.load(resolve_checkpoint(a.ckpt), Stats(DATA), lat, map_location=dev)
     em = em.to(dev).eval()
     attach(em, ck, meta)
     dn = diag_names_of(ck)
     isw, ifl = N_PROG + dn.index("top_of_atmos_upward_shortwave_flux"), N_PROG + dn.index("FLUT")
-    step = Stepper(em, dev, SeamFilter(lat, len(lon), 60.0, 1).to(dev), PatchJitter(em.cfg.patch, "cycle16"))
+    sdiss = None
+    if a.state_diss:
+        from vit_interp.data import PROG_NAMES
+        from vit_interp.filters import StateDissipation
+        ch = [i for i, n in enumerate(PROG_NAMES) if n.rsplit("_", 1)[0] in ("T", "U", "V", "specific_total_water")]
+        sdiss = StateDissipation(lat, ch, a.state_diss).to(dev)
+    step = Stepper(em, dev, SeamFilter(lat, len(lon), 60.0, 1).to(dev), PatchJitter(em.cfg.patch, "cycle16"),
+                   smooth_first=bool(a.state_diss), state_filter=sdiss)
     fi = {n: names.index(n) - N_PROG for n in ("SOLIN", "PHIS", "LANDFRAC", "OCNFRAC", "ICEFRAC")}
     its = names.index("TS")
     init = torch.tensor(c["init"], device=dev)
@@ -113,7 +159,7 @@ def run(a):
                 return f
             fnow, fnext = forcing(r), forcing(r1)
             state = step(state, fnow, fnext)
-            ts = gpu["TS"][r1][None] + dsst_t
+            ts = gpu["TS"][r1][None] + (dsst_t[:, MONTH_OF_ROW[r1]] if dsst_t.shape[1] == 12 else dsst_t[:, 0])
             state[:, its] = torch.where(ocean_t[None], ts, state[:, its])
             net = fnext[:, fi["SOLIN"]] - step.diag[:, isw - N_PROG] - step.diag[:, ifl - N_PROG]
             acc += (net.double() * wt).sum((-2, -1)); n += 1
@@ -129,14 +175,17 @@ def run(a):
     tag = "control" if a.control else f"{'warm' if a.sign > 0 else 'cool'}-{a.patches}"
     np.savez(out / f"{tag}.npz", names=np.array([s[0] for s in sel]), phi0=np.array([s[1] for s in sel]),
              theta0=np.array([s[2] for s in sel]), annual=np.array(annual), tmap=(tmap / max(nmap, 1)).float().cpu().numpy(),
-             mean_dsst=np.array([float((dsst[i] * w * (ocean & icefree)).sum() / (w * (ocean & icefree)).sum())
+             mean_dsst=np.array([float((dsst[i].mean(0) * w * (ocean & icefree)).sum() / (w * (ocean & icefree)).sum())
                                  for i in range(B)]), spinup=a.spinup)
     print("wrote", out / f"{tag}.npz", flush=True)
 
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("what", choices=["clim", "run", "list"])
+    p.add_argument("what", choices=["clim", "run", "list", "official"])
+    p.add_argument("--src", default=None, help="official: the GFMIP patches netCDF")
+    p.add_argument("--official", action="store_true", help="run: use the official GFMIP patches (official_patches.npz)")
+    p.add_argument("--state-diss", type=float, default=0.0, help="run: StateDissipation eps (v10: 0.02)")
     p.add_argument("--ckpt", default="v8")
     p.add_argument("--years", type=int, default=5)
     p.add_argument("--spinup", type=int, default=0)
@@ -148,6 +197,8 @@ def main():
     a = p.parse_args()
     if a.what == "clim":
         clim(a)
+    elif a.what == "official":
+        official(a)
     elif a.what == "list":
         meta = json.loads((Path(DATA) / "meta.json").read_text())
         c = np.load(Path(a.out) / "clim_forcing.npz")
