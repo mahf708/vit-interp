@@ -504,6 +504,9 @@ def main():
                     rec[str(nm)][sign] = {"dN": float(z["annual"][:, k].mean() - Nc), "mean_dsst": float(z["mean_dsst"][k]),
                                           "tmap": z["tmap"][k]}
         ps_ = [r for r in rec.values() if "warm" in r and "cool" in r]
+        n_all = len(ps_)
+        # drop patches with (almost) no ice-free ocean under them: their sensitivity divides noise by ~0
+        ps_ = [r for r in ps_ if abs(r["warm"]["mean_dsst"]) >= 1e-3 and abs(r["cool"]["mean_dsst"]) >= 1e-3]
         sens = {"warm": [], "cool": [], "avg": []}
         for r in ps_:
             w_, c_ = r["warm"], r["cool"]
@@ -538,8 +541,9 @@ def main():
             ax.set_xticks([]); ax.set_yticks([])
         fig.savefig(out / "gfmip_examples.png"); plt.close(fig)
         # historical reconstruction of E3SM's annual net TOA anomalies from SST anomalies at the patch centres
-        e3all = e3["monthly"].astype(np.float32)
-        nyr = e3all.shape[0] // 12
+        e3src = np.load(CLIM / "v9fix-s0" / "e3sm.npz") if (CLIM / "v9fix-s0" / "e3sm.npz").exists() else e3  # 2000-2015 E3SM
+        nyr = e3src["monthly"].shape[0] // 12
+        e3all = e3src["monthly"][: 12 * nyr].astype(np.float32)
         its_ = names.index("TS"); inet = names.index("net_TOA_down")
         ann_ts = e3all[:, its_].reshape(nyr, 12, 180, 360).mean(1)
         ann_N = gmean(e3all[:, inet].reshape(nyr, 12, 180, 360).mean(1), lat)
@@ -550,16 +554,16 @@ def main():
             dNav = 0.5 * (r["warm"]["dN"] - r["cool"]["dN"])
             recon += (ann_ts[:, ii, jj] - clim_ts[ii, jj]) * dNav / 2.0
         tgt = ann_N - ann_N.mean()
-        emuN = {m: gmean(runs[m][0]["monthly"][: 12 * nyr, inet].astype(np.float32).reshape(nyr, 12, 180, 360).mean(1), lat) for m in runs}
+        emuN = {m: gmean(runs[m][0]["monthly"][: 12 * min(nyr, runs[m][0]["monthly"].shape[0] // 12), inet].astype(np.float32).reshape(-1, 12, 180, 360).mean(1), lat) for m in runs}
         fig, ax = plt.subplots(figsize=(8, 3.2))
-        yy = np.array(e3["years"])[:nyr]
+        yy = np.array(e3src["years"])[:nyr]
         ax.plot(yy, tgt, color=COL["E3SM"], lw=2, label="E3SM AMIP (target)")
         ax.plot(yy, recon - recon.mean(), color=COL["v9-fix"], lw=1.6, ls="--", label="v9-fix Green's functions × E3SM SST")
         for m, e in emuN.items():
-            ax.plot(yy, e - e.mean(), color=COL[m], lw=1, alpha=0.7, label=f"{m} AMIP free run")
+            ax.plot(yy[:len(e)], e - e.mean(), color=COL[m], lw=1, alpha=0.7, label=f"{m} AMIP free run (2000-2009)")
         ax.set_ylabel("net TOA anomaly (W/m²)"); ax.legend(frameon=False, fontsize=8)
         fig.savefig(out / "gfmip_reconstruction.png"); plt.close(fig)
-        summ["gfmip"] = {"model": "v9-fix", "n_patches": len(ps_), "patch_years": int(yp), "sigma_N": sig_N,
+        summ["gfmip"] = {"model": "v9-fix", "n_patches": len(ps_), "n_patches_run": n_all, "patch_years": int(yp), "sigma_N": sig_N,
                          "sigma_avg_W_m2_K": float(sig_av), "control_N": Nc,
                          "frac_significant_avg": float(np.mean(np.abs(sens["avg"]) > 2 * sig_av)),
                          "warm_cool_corr": float(np.corrcoef(sens["warm"], sens["cool"])[0, 1]),
@@ -569,6 +573,24 @@ def main():
                                             "std_recon": float(recon.std()), "std_target": float(tgt.std()),
                                             "trend_recon_per_decade": float(np.polyfit(yy, recon, 1)[0] * 10),
                                             "trend_target_per_decade": float(np.polyfit(yy, tgt, 1)[0] * 10)}}
+
+    # 17b. E3SM-referenced local SST sensitivity (interannual regression of monthly anomalies on local SST, warm
+    # tropical ocean): the AMIP counterpart of the GFMIP patch response
+    its2 = names.index("TS")
+    trop = (np.abs(lat) < 15)[:, None] & (ref_mean[its2] > 290)
+    def an_(x):
+        c = np.array([x[k::12].mean(0) for k in range(12)])
+        return _detrend(x - np.tile(c, (len(x) // 12, 1, 1)))
+    summ["local_sst_sensitivity"] = {}
+    for lab, mon in [("E3SM", ref_m)] + [(m, runs[m][0]["monthly"][sl].astype(np.float32)) for m in runs]:
+        a_ = an_(mon[:, its2].astype(np.float64))
+        row = {}
+        for v in ("net_TOA_down", "FLUT", "top_of_atmos_upward_shortwave_flux", "surface_precipitation_rate"):
+            b_ = an_(mon[:, names.index(v)].astype(np.float64))
+            r = (a_ * b_).mean(0) / (a_ * a_).mean(0)
+            row[v] = float(np.nanmean(r[trop]) * (86400 if v == "surface_precipitation_rate" else 1))
+            row[v + "_abs"] = float(np.nanmean(np.abs(r[trop])) * (86400 if v == "surface_precipitation_rate" else 1))
+        summ["local_sst_sensitivity"][lab] = row
 
     (out / "summary.json").write_text(json.dumps(summ, indent=1, default=float))
     print(json.dumps({k: summ[k] for k in summ if k not in ("time_mean_rmse", "taylor")}, indent=1, default=float)[:6000])
