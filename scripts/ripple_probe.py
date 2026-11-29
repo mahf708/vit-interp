@@ -113,3 +113,31 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+def figure(d: Path, out_png: Path):
+    """The three-panel summary used on the evaluation page."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    sv, st = json.loads((d / "sweep-V.json").read_text()), json.loads((d / "sweep-T.json").read_text())
+    hd = json.loads((d / "heads-V-P2.8.json").read_text())
+    fig, axs = plt.subplots(1, 3, figsize=(15, 3.8))
+    for s, c, nm in ((sv, "#8e44ad", "V"), (st, "#e67e22", "T")):
+        axs[0].plot(PERIODS, [s["normal"][str(P)] for P in PERIODS], "-o", ms=4, color=c, label=f"plant in {nm}")
+        axs[0].plot(PERIODS, [s["no embedding blur"][str(P)] for P in PERIODS], "--", color=c, lw=1, label=f"{nm}, embedding blur off")
+    axs[0].axhline(1, color="#111", lw=0.8); axs[0].axvspan(2.6, 3.05, color="#ddd", alpha=0.6, lw=0)
+    axs[0].set_xlabel("meridional period (grid rows)"); axs[0].set_title("one-step gain of a planted wave", fontsize=9.5)
+    axs[0].legend(frameon=False, fontsize=7.5)
+    zp = [P for P in PERIODS if P <= 3.3]
+    for s, c, nm in ((sv, "#8e44ad", "V"), (st, "#e67e22", "T")):
+        axs[1].plot(zp, [1e3 * (s["normal"][str(P)] - 1) for P in zp], "-o", ms=4, color=c, label=nm)
+    axs[1].axhline(0, color="#111", lw=0.8); axs[1].axvspan(2.6, 3.05, color="#ddd", alpha=0.6, lw=0)
+    axs[1].set_ylim(-20, 3); axs[1].set_xlabel("meridional period (grid rows)")
+    axs[1].set_title("zoom: (gain - 1) x 1000; > 0 grows", fontsize=9.5); axs[1].legend(frameon=False, fontsize=8)
+    items = sorted(hd["delta"].items(), key=lambda t: t[1])
+    sel = items[:6] + items[-4:]
+    axs[2].barh([k for k, _ in sel], [1e3 * v for _, v in sel], color=["#2a78d6" if v < 0 else "#c0392b" for _, v in sel])
+    axs[2].axvline(0, color="#111", lw=0.8); axs[2].invert_yaxis()
+    axs[2].set_title(f"change of the 2.8-row V gain when mean-ablated (x 1000; base +{1e3 * (hd['base'] - 1):.2f})", fontsize=9)
+    fig.tight_layout(); fig.savefig(out_png, dpi=130); plt.close(fig)
