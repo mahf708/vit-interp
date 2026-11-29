@@ -19,8 +19,10 @@ import numpy as np  # noqa: E402
 
 ROOT = Path("/lcrc/globalscratch/ac.ngmahfouz/vit-interp")
 CLIM = ROOT / "climate"
-MODELS = {"v8": "v8", "v9-fix": "v9fix", "v9-fix + top damping": "v9fixdamp"}
-COL = {"E3SM": "#111111", "v8": "#2a78d6", "v9-fix": "#eb6834", "v9-fix + top damping": "#1baf7a"}
+MODELS = {"v8": "v8", "v9-fix": "v9fix", "v9-fix + top damping": "v9fixdamp", "v10 (v9-fix + state dissipation)": "v9fixsd"}
+COL = {"E3SM": "#111111", "v8": "#2a78d6", "v9-fix": "#eb6834", "v9-fix + top damping": "#1baf7a",
+       "v10 (v9-fix + state dissipation)": "#8e44ad"}
+GATE = "gate-sd02"  # 50-year repeating-2010 runs of v10 (climate_run.py --repeat 2010 --n-years 50 --state-diss 0.02)
 INK2, SURF = "#52514e", "#fcfcfb"
 LV = 2.501e6
 G = 9.80665
@@ -459,6 +461,16 @@ def main():
             continue
         lab = {"65799": "v9-fix", "65802": "v9-fix + top damping", "65803": "v8"}.get(f.stem.split("-")[-1], f.stem)
         logs[lab] = np.array([[int(y), float(t0), float(t7)] for y, t0, t7 in m_])
+    gate_lab = "v10 (v9-fix + state dissipation)"
+    for s_ in range(3):  # the 50-year gate runs, annual global means from their 6-hourly series
+        gf = CLIM / f"{GATE}-s{s_}" / "emu.npz"
+        if gf.exists():
+            gz = np.load(gf)
+            gn, g6 = list(gz["gm_names"]), gz["gm"]
+            ny_ = g6.shape[0] // 1460
+            an_ = g6[: ny_ * 1460].reshape(ny_, 1460, -1).mean(1)
+            logs[gate_lab if s_ == 0 else f"{gate_lab} s{s_}"] = np.stack(
+                [np.arange(1, ny_ + 1), an_[:, gn.index("T_0")], an_[:, gn.index("T_7")]], 1)
     full = {m: load(f"{t}-s0") for m, t in MODELS.items()}
     full = {m: z for m, z in full.items() if z is not None}
     e3f = np.load(CLIM / "v9fix-s0" / "e3sm.npz") if (CLIM / "v9fix-s0" / "e3sm.npz").exists() else None
@@ -467,8 +479,9 @@ def main():
         summ["stability"] = {"repeat": {}, "free16": {}}
         ref10 = annual(e3, "T_7")[list(e3["years"]).index(2009)] if 2009 in list(e3["years"]) else None
         for m, L in logs.items():
-            axs[0].plot(L[:, 0], L[:, 2], color=COL[m], lw=1.4, label=m)
-            axs[1].plot(L[:, 0], L[:, 1], color=COL[m], lw=1.4, label=m)
+            c_, lb_ = COL.get(m, COL[gate_lab]), (m if m in COL else None)
+            axs[0].plot(L[:, 0], L[:, 2], color=c_, lw=1.4, label=lb_, alpha=1 if m in COL else 0.55)
+            axs[1].plot(L[:, 0], L[:, 1], color=c_, lw=1.4, label=lb_, alpha=1 if m in COL else 0.55)
             dep = L[np.abs(L[:, 2] - L[:5, 2].mean()) > 2]
             summ["stability"]["repeat"][m] = {"years_run": int(L[-1, 0]), "T_7_first5": float(L[:5, 2].mean()),
                                               "T_7_last": float(L[-1, 2]), "T_0_last": float(L[-1, 1]),

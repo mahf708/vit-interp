@@ -8,4 +8,4 @@
 #PBS -o logs/
 set -euo pipefail
 cd "${PBS_O_WORKDIR:-$HOME/vit-interp}"
-.venv/bin/python scripts/forecast_calib.py --ckpt "$CKPT" --year ${YEAR:-2012} --members ${MEMBERS:-8} --out /lcrc/globalscratch/ac.ngmahfouz/vit-interp/climate/forecast-$TAG.json
+.venv/bin/python scripts/forecast_calib.py --ckpt "$CKPT" --year ${YEAR:-2012} --members ${MEMBERS:-8} ${ARGS:-} --out /lcrc/globalscratch/ac.ngmahfouz/vit-interp/climate/forecast-$TAG.json

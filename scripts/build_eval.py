@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import shutil
+
+import numpy as np
 import sys
 from pathlib import Path
 
@@ -31,10 +33,11 @@ def main():
     img = lambda n, alt: _img(f"eval/{n}", alt) if (d / n).exists() else ""  # noqa: E731
     M = s["models"]
     parts = [f"""<h1>Evaluation against E3SM: the leading candidates</h1>
-<p class="lede">The analyses of the Ai2 Climate Emulator papers, applied to v8, v9-fix and v9-fix with the top-level small-scale
-damping. Free runs cover {s['period']}, the decade in which every candidate holds a realistic climate (see <a href='#stability'>stability</a>; the blind years 2011–2015 are used for forecasts),
+<p class="lede">The analyses of the Ai2 Climate Emulator papers, applied to v8, v9-fix, v9-fix with the top-level small-scale
+damping, and <b>v10</b>: the v9-fix network run with a weak scale-selective dissipation of the state, which removes the
+grid-scale instability behind the old 10–13-year runaway (see <a href='#stability'>stability</a>). Free runs cover {s['period']}, the decade in which every candidate holds a realistic climate (see <a href='#stability'>stability</a>; the blind years 2011–2015 are used for forecasts),
 {', '.join(f'{m}: {n} noise seeds' for m, n in s['seeds'].items())}, all with true forcings, prescribed ocean temperature,
-the correctors, patch jitter and the seam filter. E3SM and every model are processed by the same code
+the correctors, patch jitter and the seam filter (v10 applies the seam filter and its dissipation before the correctors). E3SM and every model are processed by the same code
 (<code>scripts/climate_run.py</code>, <code>scripts/climate_analysis.py</code>). Sources: Duncan et al. (2024, ACE on E3SMv2,
 precipitation), Wu et al. (2025, ACE2 SST Green's functions for E3SMv3; 2026, the stochastic coupled E3SMv3 emulator),
 Clark et al. (2025, ACE2-SOM), McGibbon et al. (2026, ACE2.5-ERA5). Where a paper's analysis needs something this AMIP
@@ -142,7 +145,8 @@ setup does not have (a slab or dynamic ocean, CO₂ forcing), the closest equiva
         parts.append("<h2 id='weather'>Weather skill and ensemble calibration</h2>"
                      "<p>(McGibbon et al. Figs. 13–14.) 52 weekly starts in 2012 (a blind year), 8 members, 10 days: RMSE "
                      "of the ensemble mean (dashed: one member), spread / skill (skill corrected for the finite ensemble), "
-                     "and the rank of E3SM in the ensemble pooled over grid points, starts and leads 1–10 days.</p>"
+                     "and the rank of E3SM in the ensemble pooled over grid points, starts and leads 1–10 days. v10's skill and "
+                     "calibration are those of v9-fix to the third digit: the dissipation is negligible over 10 days.</p>"
                      + img("weather.png", "weather skill and calibration")
                      + _table(["model", "variable", "RMSE day 5", "CRPS day 5", "spread/skill day 1", "spread/skill day 5"], rows))
     gf = s.get("gfmip")
@@ -173,23 +177,71 @@ setup does not have (a slab or dynamic ocean, CO₂ forcing), the closest equiva
                        "tropical ocean (mean |slope| per K), E3SM's AMIP run against each emulator's free run over 2000–2009:</p>"
                      + _table(["source", "net TOA (W m⁻² K⁻¹)", "FLUT", "reflected SW", "precipitation (mm/day/K)"], rows_ls)
                      + "<p>A conclusive Green's-function test needs a model that stays stable for 20+ years under a repeating "
-                       "climatology (a v10 goal), the GFMIP patch shape verified against Bloch-Johnson et al. (2024), and "
-                       "10-year patches: ~60 GPU-hours.</p>" + img("gfmip_reconstruction.png", "historical reconstruction"))
+                       "climatology (v10 now does), the GFMIP patch shape verified against Bloch-Johnson et al. (2024), and "
+                       "10-year patches: ~60 GPU-hours. That rerun with v10 is the next step.</p>" + img("gfmip_reconstruction.png", "historical reconstruction"))
     st = s.get("stability")
+    gate = json.loads((SRC / "gate.json").read_text()) if (SRC / "gate.json").exists() else {}
+    scr = json.loads((SRC / "mode_screen.json").read_text()) if (SRC / "mode_screen.json").exists() else {}
     if st:
         rep = st.get("repeat", {})
-        rows = [[m, str(v["years_run"]), f(v["T_7_first5"], "{:.1f}"), str(v["departs_2K_year"]), f(v["T_7_last"], "{:.1f}")] for m, v in rep.items()]
+        rows = [[m, str(v["years_run"]), f(v["T_7_first5"], "{:.1f}"), str(v["departs_2K_year"]), f(v["T_7_last"], "{:.1f}")]
+                for m, v in rep.items() if not m.startswith("v10")]
         fr = st.get("free16", {})
         rows2 = [[m] + [f"{x:+.1f}" for x in v["T_3_err_by_year"]] for m, v in fr.items()]
         yrs = next(iter(fr.values()))["years"] if fr else []
-        parts.append("<h2 id='stability'>Long-term stability: none of the candidates holds past 10–13 years</h2>"
-                     "<p>(McGibbon et al. Fig. 11.) Runs repeating 2010's forcing (stopped once the outcome was clear; annual "
-                     "means from the run logs), and the 2000–2015 free runs year by year. Every candidate is realistic for "
-                     "its first decade, then runs away into a hot state, about 40 K too warm near the surface, where it stays "
-                     "for decades (v9-fix + top damping produced NaNs in year 30). The improvements of v9 and of the damping "
-                     "delay the departure by two to three years; they do not remove it. Under a repeating climatological SST "
-                     "(the GFMIP control below) v9-fix departs after 8 years. This is the main open problem for v10.</p>"
+        scr_lab = {"v9fix-s0": "v9-fix (control)", "scr-ff": "seam filter before the correctors", "scr-jrand": "random patch jitter",
+                   "scr-jlon": "longitude-only patch jitter", "scr-sh2": "two 1-2-1 latitude passes on the increment",
+                   "scr-sd002": "state dissipation, eps 0.002 (T, U, V, q)", "scr-sd005": "state dissipation, eps 0.005 (T, U, V, q)",
+                   "scr-sd02": "<b>state dissipation, eps 0.02 (T, U, V, q): v10</b>", "scr-sdV005": "state dissipation, eps 0.005 (V only)",
+                   "scr-sdTUV01": "state dissipation, eps 0.01 (T, U, V)"}
+        rows_s = [[scr_lab.get(k, k), f"{v['V_3']['band'][0]:.3g}", f"{v['V_3']['band'][-1]:.3g}", f"{v['V_3']['slope']:+.2f}",
+                   f"{v['T3_rmse']:.3f}"] for k, v in scr.items()]
+        gl = {"gate-sd02": "v10 (eps 0.02, T, U, V, q)", "gate-sdTUV01": "eps 0.01, T, U, V only"}
+        rows_g = []
+        for k, v in gate.items():
+            tr, md = v["trend_per_decade"], v["max_dev"]
+            base = k.rsplit("-s", 1)[0]
+            rows_g.append([f"{gl.get(base, k)}, seed {k.rsplit('-s', 1)[1]}", str(v["years"]),
+                           f"{tr['T_0']:+.3f}", f"{tr['T_3']:+.3f}", f"{tr['T_7']:+.3f}", f"{md['T_0']:.2f}", f"{md['T_7']:.2f}",
+                           f"{tr['netTOA']:+.3f}", f"{np.mean(v['series']['Fnet_atm']):+.2f}"])
+        parts.append("<h2 id='stability'>Long-term stability: v10 holds a steady climate for 50 years</h2>"
+                     "<p><b>What went wrong before.</b> Every earlier candidate was realistic for its first decade, then ran away "
+                     "into a hot state about 40 K too warm near the surface (v9-fix + top damping produced NaNs in year 30; table "
+                     "below). The trigger is not a slow drift in a global quantity but a near-grid-scale, stationary ripple: a "
+                     "meridional wave of period 2.8 grid rows (zonal wavenumber 10–30), strongest in V at every level, that grows "
+                     "exponentially from the first year (about ×3 per year in power, the same for every seed and for v8 and v9) "
+                     "until it is hundreds of times E3SM's power at that scale. Only then do the global means move: reflected "
+                     "shortwave falls first (cloud loss in the corrupted columns), the top levels warm, and from year ~12 the "
+                     "energy corrector faithfully integrates a persistent 1–2 W/m² imbalance in the predicted fluxes. The "
+                     "network's patch embedding blurs its input with a 1-4-6-4-1 filter that passes only ~3.5% at this "
+                     "wavelength, so the model barely sees the ripple it writes; the seam filter acts on each step's increment "
+                     "only, which can slow a growing mode but never stop it (this is why the top-level damping delayed the "
+                     "runaway by just 1–2 years). Diagnosis by a read-only review panel (Fable 5.2, GPT-6.2, Gemini 4) and "
+                     "verified here.</p>"
+                     "<p><b>The fix.</b> A weak 8th-order meridional Shapiro dissipation of the <i>state</i> every step, "
+                     "x ← x − ε·δ⁸x/256 (response 1 − ε sin⁸(k/2): 1 − 0.42ε at 2.8 rows, 1 − 0.004ε at 6 rows), on every level of "
+                     "T, U, V and water, area-weighted global means kept, applied before the correctors so their budgets close on "
+                     "the dissipated state (<code>vit_interp.filters.StateDissipation</code>; <code>climate_run.py --filter-first "
+                     "--state-diss 0.02</code>). It is the emulator's counterpart of a dynamical core's hyperviscosity and pulls the "
+                     "climate toward no target. The network is unchanged.</p>"
+                     "<p><b>Screen</b> (8 years, 2000–2007, seed 0): power of the zonal-anomaly V_3 field at meridional periods "
+                     "2.6–3.05 rows over 60°S–60°N, relative to E3SM's (<code>scripts/mode_screen.py</code>).</p>"
+                     + img("mode_band.png", "mode band growth")
+                     + _table(["arm", "year 1 (× E3SM)", "year 8", "growth (log power / yr)", "8-year mean T_3 RMSE (K)"], rows_s)
+                     + "<p><b>Gate</b>: 50-year runs repeating 2010's forcing, three seeds (<code>scripts/gate_report.py</code>; "
+                       "trends fitted over years 5–50, max |dev| = largest annual-mean departure from the first five years). "
+                       "Criterion: no level drifting by more than 0.1 K per decade, no growing band.</p>"
+                     + _table(["run", "years", "T_0 trend (K/decade)", "T_3", "T_7", "max |dev| T_0 (K)", "max |dev| T_7",
+                               "net TOA trend (W/m²/decade)", "mean F<sub>net</sub> into atmosphere (W/m²)"], rows_g)
+                     + "<p>v10 passes in every seed: every level's trend is within ±0.02 K per decade, the ripple band stays at "
+                       "~1–2× E3SM for the whole 50 years, and the atmospheric energy budget is steady. Dissipating T, U, V but not "
+                       "water (eps 0.01) also removes the runaway but lets the top level cool by ~1.4 K per decade as its water "
+                       "dries, so water is dissipated too. With real forcing, v10's 2000–2015 free run keeps its global T_3 error "
+                       "within ±0.22 K in every year, including the blind years 2011–2014, where the other candidates end "
+                       "15–44 K too warm (table at the end of this section).</p>"
                      + img("stability.png", "stability")
+                     + "<p>The earlier candidates under the same repeating forcing (annual T_0 and T_7 from the run logs, which "
+                       "print each year's last state; v10's curves are annual means from its 6-hourly global means):</p>"
                      + _table(["model", "years run", "T_7, first 5 years (K)", "year T_7 first departs by > 2 K", "T_7 at the end (K)"], rows)
                      + ("<p>Global T_3 error (K) by year of the 2000–2015 free runs (seed 0):</p>"
                         + _table(["model"] + [str(y) for y in yrs], rows2) if rows2 else ""))
@@ -212,13 +264,15 @@ setup does not have (a slab or dynamic ocean, CO₂ forcing), the closest equiva
         b = best(vals, low)
         card.append([lab] + [("<b>" if m == b else "") + f"{vals[m]:.3g}" + ("</b>" if m == b else "") for m in M])
     parts.append("<h2 id='scorecard'>Scorecard (2000–2009)</h2>" + _table(["metric"] + M, card)
-                 + "<p><b>Summary.</b> Within the decade where all candidates are realistic, v9-fix with the top-level "
-                   "small-scale damping is the best or tied on almost every analysis: its time means sit closest to the "
-                   "internal-variability noise floor, its stratosphere and monthly variability are closest to E3SM's, its "
-                   "ENSO and MJO responses match best, and its cyclone count is the least inflated. All three reproduce "
-                   "E3SM's daily precipitation distribution to about 100 mm/day and its tropical waves, but keep only 55–60% "
-                   "of E3SM's small-scale precipitation power, miss the rarest tropical extremes, and have under-dispersed "
-                   "ensembles at short leads (spread/skill 0.7 at day 1, 0.95 at day 10). None is stable beyond 10–13 years.</p>")
+                 + "<p><b>Summary.</b> v10 is the best or tied on every scorecard metric and is the only candidate that "
+                   "is stable: 50 years under repeating forcing with no measurable drift. Removing the grid-scale ripple also "
+                   "improves the decade itself, because the ripple was already growing inside it and quietly degrading the "
+                   "other candidates: v10's time-mean T_3 error is 0.19 K (v9-fix + top damping 0.24, v8 0.68), its zonal-mean "
+                   "temperature profile error 0.11 K, its annual near-surface temperature follows E3SM's with correlation 0.98, "
+                   "and its tropical cyclone count matches E3SM's (225 against 226 tracks per year with this tracker). Shared "
+                   "limitations remain: about 53–60% of E3SM's small-scale precipitation power (v10 slightly the lowest, the "
+                   "dissipation's one visible cost), the rarest tropical extremes slightly weak, and under-dispersed ensembles "
+                   "at short leads.</p>")
     body = "".join(parts)
     (OUT / "evaluation.html").write_text(_page("Evaluation against E3SM", body, up="index.html"))
     print("wrote", OUT / "evaluation.html")

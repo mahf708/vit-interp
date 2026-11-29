@@ -34,6 +34,7 @@ def main():
     p.add_argument("--days", type=int, default=10)
     p.add_argument("--n-starts", type=int, default=52)
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--state-diss", type=float, default=0.0, help="filters.StateDissipation eps (T, U, V, q), with the seam filter first")
     p.add_argument("--out", required=True)
     a = p.parse_args()
     torch.manual_seed(a.seed)
@@ -45,7 +46,14 @@ def main():
     attach(em, ck, meta)
     dnames = diag_names_of(ck)
     names_all = meta["names"]
-    step = Stepper(em, dev, SeamFilter(lat, len(lon), 60.0, 1).to(dev), PatchJitter(em.cfg.patch, "cycle16"))
+    sdiss = None
+    if a.state_diss:
+        from vit_interp.data import PROG_NAMES
+        from vit_interp.filters import StateDissipation
+        ch = [i for i, n in enumerate(PROG_NAMES) if n.rsplit("_", 1)[0] in ("T", "U", "V", "specific_total_water")]
+        sdiss = StateDissipation(lat, ch, a.state_diss).to(dev)
+    step = Stepper(em, dev, SeamFilter(lat, len(lon), 60.0, 1).to(dev), PatchJitter(em.cfg.patch, "cycle16"),
+                   smooth_first=bool(a.state_diss), state_filter=sdiss)
     arr = np.load(Path(DATA) / f"{a.year}.npy", mmap_mode="r")
     n, M, L = 4 * a.days, a.members, a.days
     w = np.cos(np.deg2rad(lat))[:, None] * np.ones((1, len(lon)))

@@ -772,8 +772,10 @@ def decade_section(out: Path) -> str:
             "every level, and Niño-3.4 anomalies that follow E3SM's (r = 0.91–0.96 near-surface temperature, 0.90–0.94 "
             "water). The two shorter runs then settle into a steady state about 11 K warm (no blow-up). Caveat: these "
             "years lie in the training range (1980–2009); 2010 is the only held-out year. <b>Beyond 10 years:</b> these runs "
-            "stop at 10 years. Run longer (2000–2015, and 100-year runs repeating 2010), every candidate, v8 and both "
-            "v9 variants included, departs after 10–13 years into a hot state about 40 K too warm near the surface "
+            "stop at 10 years. Run longer (2000–2015, and 100-year runs repeating 2010), v8 and both "
+            "v9 variants depart after 10–13 years into a hot state about 40 K too warm near the surface. The cause is a "
+            "grid-scale meridional ripple that grows from the first year; <b>v10</b> (the v9-fix network with a weak "
+            "scale-selective dissipation of the state) removes it and holds a steady climate for 50 years in every seed "
             "(<a href='evaluation.html#stability'>evaluation: stability</a>).</p>"
             + _img("decade.png", "10-year free runs: global near-surface temperature error")
             + _table(["configuration", "climate holds*", "T_7 bias, last 2 y", "water bias, last 2 y",
@@ -834,7 +836,7 @@ def threed_section(out: Path) -> str:
                       "All three 10-year runs (3 noise seeds) stay realistic the whole decade, against one of three for "
                       "v7, with a slow, shared drift in the last two years (model top warming 2.5–2.8 K, mid-troposphere "
                       "cooling about 2 K; see <a href='#decade'>Decade runs</a>). Runs longer than a decade depart after 10–11 years "
-                      "into a hot state (<a href='evaluation.html#stability'>evaluation: stability</a>).")
+                      "into a hot state; v10 fixes this (<a href='evaluation.html#stability'>evaluation: stability</a>).")
         ft_html = ("<h3>The winner through v7's rollout recipe</h3><p>The 3D split-head model with rotary "
                    "positions, fine-tuned for 8 epochs with v7's recipe (noise-conditioned norms, CRPS + spectral energy "
                    "score, 4–24-step rollouts with patch jitter, anti-aliased embedding), on Swing's backfill queue in "
@@ -1808,7 +1810,10 @@ def v9_section(out: Path) -> str:
                        "the leading candidate; it is evaluated against E3SM in full on the "
                        "<a href='evaluation.html'>evaluation page</a>. <b>Caveat:</b> the decade runs end at 10 years; run longer, "
                        "v9-fix with damping also departs, after 12–13 years instead of v8's 10–11 (it delays the runaway, it "
-                       "does not remove it).</p>")
+                       "does not remove it). <b>v10</b> removes it: the runaway starts as a grid-scale ripple that the "
+                       "increment-only damping can slow but not stop; dissipating the state itself (eps 0.02, before the "
+                       "correctors) keeps the ripple at E3SM's level and the climate steady for 50 years, and improves every "
+                       "decade metric (<a href='evaluation.html#stability'>evaluation: stability</a>).</p>")
     return "".join(parts)
 
 
