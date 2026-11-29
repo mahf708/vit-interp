@@ -92,7 +92,8 @@ class StateDissipation(torch.nn.Module):
     """Weak, scale-selective dissipation of the *state* (not the increment), one call per step:
     an 8th-order meridional Shapiro operator, x <- x - eps * d8(x) / 256, where d8 is four 1-D second
     differences in latitude (zero-gradient at the poles). Its response to a meridional wave of k rad per
-    grid row is 1 - eps * sin^8(k / 2): 1 - eps at 2 rows, 1 - 0.42 eps at 2.8 rows, ~1 - 8e-5 eps at 6 rows.
+    grid row is 1 - eps * sin^8(k / 2): 1 - eps at 2 rows, 1 - 0.42 eps at 2.8 rows, 1 - 0.0039 eps at 6 rows, 1 - 2.6e-5 eps at 10 rows.
+    Not monotone: it can make q negative, which the positivity corrector then clips.
     Applied to the chosen channels (default: every atmospheric T, U, V, q level); the area-weighted global
     mean of each channel is restored, so it never adds or removes a global-mean quantity. It targets the
     near-grid-scale meridional mode (period ~2.8 rows) that grows ~exponentially in multi-year free runs
@@ -103,6 +104,10 @@ class StateDissipation(torch.nn.Module):
         w = torch.cos(torch.deg2rad(torch.as_tensor(np.asarray(lat), dtype=torch.float64)))
         self.register_buffer("w", (w / w.sum()).float()[:, None])  # (H, 1); the longitude mean is uniform
         self.register_buffer("idx", torch.as_tensor(list(channels), dtype=torch.long))
+        if not 0.0 <= float(eps) <= 1.0:
+            raise ValueError(f"StateDissipation eps must be in [0, 1], got {eps}")
+        if len(self.idx) == 0:
+            raise ValueError("StateDissipation needs at least one channel")
         self.eps = float(eps)
 
     @staticmethod

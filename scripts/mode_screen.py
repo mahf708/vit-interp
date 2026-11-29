@@ -50,7 +50,6 @@ def main():
         ref[c] = (band_power(m, rows, 2.6, 3.05), band_power(m, rows, 3.3, 4.6))
     tlev = [f"T_{k}" for k in range(8)]
     ref_gm = np.array([[(np.asarray(tm[i, names.index(c)]) * w).sum() for c in tlev] for i in range(nm)])
-    ref_t3 = np.asarray(tm[:nm, names.index("T_3")], dtype=np.float64).mean(0)
     out = {}
     for r in a.runs:
         f = Path(r) / "emu.npz"
@@ -74,7 +73,8 @@ def main():
         gm = np.array([[(np.asarray(em_[i, names.index(c)]) * w).sum() for c in tlev] for i in range(ny * 12)])
         bias = (gm - ref_gm[:ny * 12]).reshape(ny, 12, 8).mean(1)
         t3 = np.asarray(em_[:ny * 12, names.index("T_3")], dtype=np.float64).mean(0)
-        rmse = float(np.sqrt((((t3 - ref_t3) ** 2) * w).sum()))
+        r3 = np.asarray(tm[:ny * 12, names.index("T_3")], dtype=np.float64).mean(0)  # the same years
+        rmse = float(np.sqrt((((t3 - r3) ** 2) * w).sum()))
         res["gm_T_bias_by_year"] = bias.round(2).tolist()
         res["T3_rmse"] = round(rmse, 3)
         out[Path(r).name] = res

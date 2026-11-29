@@ -143,9 +143,14 @@ def main():
     names = PROG_NAMES + dnames
     all_names = meta["names"]
     tidx = [all_names.index(n) for n in names]
+    if a.jitter not in ("cycle16", "cycle16d", "lon", "random"):
+        raise SystemExit(f"--jitter: unknown mode {a.jitter}")
     sdiss = None
     if a.state_diss:
-        vs = a.state_diss_vars.replace("+", ",").split(",")
+        vs = [v.strip() for v in a.state_diss_vars.replace("+", ",").split(",") if v.strip()]
+        known = {"T", "U", "V", "specific_total_water"}
+        if not vs or set(vs) - known:
+            raise SystemExit(f"--state-diss-vars: unknown or empty {vs}; choose from {sorted(known)}")
         ch = [i for i, nme in enumerate(PROG_NAMES) if "_" in nme and nme.rsplit("_", 1)[1].isdigit() and nme.rsplit("_", 1)[0] in vs]
         sdiss = StateDissipation(lat, ch, a.state_diss).to(dev)
         print("state dissipation eps", a.state_diss, "on", len(ch), "channels", flush=True)
