@@ -96,8 +96,12 @@ class Stepper:
     """One step of the emulator; with a corrector attached to ``em``, the corrected step, with
     the dry-air mass pinned to the value at the last ``reset`` (the start of a run)."""
 
-    def __init__(self, em, device, smooth=None, jitter=None, hooks=None):
+    def __init__(self, em, device, smooth=None, jitter=None, hooks=None, smooth_first=False, state_filter=None):
+        """``smooth_first``: apply the (increment) seam filter before the correctors, so their budgets hold
+        on the stepped state; ``state_filter``: a callable on the new state (e.g. filters.StateDissipation),
+        applied before the correctors. Both default off (the original order)."""
         self.em, self.device, self.smooth, self.jitter, self.hooks = em, device, smooth, jitter, hooks
+        self.smooth_first, self.state_filter = smooth_first, state_filter
         self.ref = None
 
     def reset(self):
@@ -111,9 +115,13 @@ class Stepper:
             net = (lambda z: self.em.net(z, hooks=self.hooks)) if self.hooks else self.em.net
             d = self.jitter(net, xn) if self.jitter is not None else net(xn)
         nxt, diag = self.em.physical(x, d)
+        if self.smooth is not None and self.smooth_first:
+            nxt = self.smooth.apply(state, nxt)
+        if self.state_filter is not None:
+            nxt = self.state_filter(nxt)
         if self.em.corrector is not None:
             nxt, diag, self.ref = self.em.corrector(x, nxt, diag, self.ref, forcing_next)
-        if self.smooth is not None:
+        if self.smooth is not None and not self.smooth_first:
             nxt = self.smooth.apply(state, nxt)
         self.diag = diag  # the step's (corrected) diagnostics, physical units, or None
         return nxt

@@ -30,7 +30,7 @@ from vit_interp.data import N_ALL, N_PROG, PROG_NAMES, Stats, resolve_checkpoint
 from vit_interp.emulator import Emulator
 from vit_interp.ensemble import RealSHT
 from vit_interp.evaluate import Stepper, _prescribe, _to
-from vit_interp.filters import PatchJitter, SeamFilter
+from vit_interp.filters import PatchJitter, SeamFilter, StateDissipation
 
 DATA = "/lcrc/globalscratch/ac.ngmahfouz/vit-interp/data-v2"
 MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
@@ -121,6 +121,13 @@ def main():
     p.add_argument("--n-years", type=int, default=0)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--damp-small-top", type=float, default=0.0)
+    p.add_argument("--damp-levels", type=int, default=2, help="--damp-small-top acts on levels below this (8 = all)")
+    p.add_argument("--jitter", default="cycle16", help="patch jitter mode: cycle16, cycle16d, lon, random")
+    p.add_argument("--seam-shapiro", type=int, default=1, help="1-2-1 latitude passes in the seam filter")
+    p.add_argument("--filter-first", action="store_true", help="seam filter before the correctors")
+    p.add_argument("--state-diss", type=float, default=0.0,
+                   help="eps of the 8th-order meridional state dissipation (filters.StateDissipation), before the correctors")
+    p.add_argument("--state-diss-vars", default="T,U,V,specific_total_water", help="atmospheric variables it acts on")
     p.add_argument("--truth", action="store_true", help="also accumulate E3SM over the same years")
     p.add_argument("--light", action="store_true", help="skip monthly maps and daily tropical bands (stability runs)")
     p.add_argument("--out", required=True)
@@ -136,13 +143,20 @@ def main():
     names = PROG_NAMES + dnames
     all_names = meta["names"]
     tidx = [all_names.index(n) for n in names]
-    step = Stepper(em, dev, SeamFilter(lat, len(lon), 60.0, 1).to(dev), PatchJitter(em.cfg.patch, "cycle16"))
+    sdiss = None
+    if a.state_diss:
+        vs = a.state_diss_vars.replace("+", ",").split(",")
+        ch = [i for i, nme in enumerate(PROG_NAMES) if "_" in nme and nme.rsplit("_", 1)[1].isdigit() and nme.rsplit("_", 1)[0] in vs]
+        sdiss = StateDissipation(lat, ch, a.state_diss).to(dev)
+        print("state dissipation eps", a.state_diss, "on", len(ch), "channels", flush=True)
+    step = Stepper(em, dev, SeamFilter(lat, len(lon), 60.0, a.seam_shapiro).to(dev), PatchJitter(em.cfg.patch, a.jitter, seed=a.seed),
+                   smooth_first=a.filter_first, state_filter=sdiss)
     small = None
     if a.damp_small_top:
         small = SeamFilter(lat, len(lon), 30.0, 2).to(dev)
         fr = torch.zeros(N_PROG, device=dev)
         for i, nme in enumerate(PROG_NAMES):
-            if "_" in nme and nme.rsplit("_", 1)[1].isdigit() and int(nme.rsplit("_", 1)[1]) < 2:
+            if "_" in nme and nme.rsplit("_", 1)[1].isdigit() and int(nme.rsplit("_", 1)[1]) < a.damp_levels:
                 fr[i] = a.damp_small_top
         fr = fr[None, :, None, None]
     sht = RealSHT(lat, len(lon)).to(dev)
