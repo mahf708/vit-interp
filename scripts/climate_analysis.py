@@ -8,6 +8,7 @@ McGibbon et al. 2026) of the leading emulator candidates against E3SM, from scri
 from __future__ import annotations
 
 import argparse
+import os
 import json
 from pathlib import Path
 
@@ -19,8 +20,9 @@ import numpy as np  # noqa: E402
 
 ROOT = Path("/lcrc/globalscratch/ac.ngmahfouz/vit-interp")
 CLIM = ROOT / "climate"
-MODELS = {"v8": "v8", "v9-fix": "v9fix", "v9-fix + top damping": "v9fixdamp", "v10 (v9-fix + state dissipation)": "v9fixsd",
-          "v10, heating 0.9": "v9fixsdh"}
+MODELS = {"v8": "v8", "v9-fix": "v9fix", "v9-fix + top damping": "v9fixdamp", "v10 (v9-fix + state dissipation)": "v9fixsd"}
+if os.environ.get("WITH_HEATING_ARM"):  # the unaccounted-heating sensitivity test (analysis-heat/)
+    MODELS["v10, heating 0.9"] = "v9fixsdh"
 COL = {"E3SM": "#111111", "v8": "#2a78d6", "v9-fix": "#eb6834", "v9-fix + top damping": "#1baf7a",
        "v10 (v9-fix + state dissipation)": "#8e44ad", "v10, heating 0.9": "#c0392b"}
 GATE = "gate-sd02"  # 50-year repeating-2010 runs of v10 (climate_run.py --repeat 2010 --n-years 50 --state-diss 0.02)
@@ -503,19 +505,25 @@ def main():
         fig.savefig(out / "stability.png"); plt.close(fig)
 
     # 17. SST Green's functions, GFMIP protocol (Wu et al. 2025)
-    gd = ROOT / "gfmip" / "v9fix"
+    g10 = ROOT / "gfmip" / "v10"  # use v10 only once every patch batch (14 warm + 14 cool) is in
+    gtag = "v10" if ((g10 / "control.npz").exists() and len(list(g10.glob("warm-*.npz"))) >= 14
+                     and len(list(g10.glob("cool-*.npz"))) >= 14) else "v9fix"
+    gd = ROOT / "gfmip" / gtag
+    glab = {"v10": "v10 (v9-fix + state dissipation)", "v9fix": "v9-fix"}[gtag]
+    sp = 1 if gtag == "v10" else 0  # v10 (official patches, 20-year control, 10-year patches): drop year 1 as spin-up
     if (gd / "control.npz").exists() and list(gd.glob("warm-*.npz")) and list(gd.glob("cool-*.npz")):
-        ctl = np.load(gd / "control.npz")  # 5 years, matching the patch runs
-        Nc = float(ctl["annual"].mean())
-        c10 = gd / "control10.npz"  # interannual noise from the 10-year control's years 1-8 (it departs after year 8)
-        sig_N = float(np.load(c10)["annual"][:8, 0].std()) if c10.exists() else float(ctl["annual"][:, 0].std())
+        ctl = np.load(gd / "control.npz")
+        Nc = float(ctl["annual"][sp:].mean())
+        c10 = gd / "control10.npz"  # v9-fix: noise from the 10-year control's years 1-8 (it departs after year 8)
+        sig_N = (float(np.load(c10)["annual"][:8, 0].std()) if (c10.exists() and gtag == "v9fix")
+                 else float(ctl["annual"][sp:, 0].std()))
         rec = {}
         for sign in ("warm", "cool"):
             for f in sorted(gd.glob(f"{sign}-*.npz")):
                 z = np.load(f)
                 for k, nm in enumerate(z["names"]):
                     rec.setdefault(str(nm), {"phi0": float(z["phi0"][k]), "theta0": float(z["theta0"][k])})
-                    rec[str(nm)][sign] = {"dN": float(z["annual"][:, k].mean() - Nc), "mean_dsst": float(z["mean_dsst"][k]),
+                    rec[str(nm)][sign] = {"dN": float(z["annual"][sp:, k].mean() - Nc), "mean_dsst": float(z["mean_dsst"][k]),
                                           "tmap": z["tmap"][k]}
         ps_ = [r for r in rec.values() if "warm" in r and "cool" in r]
         n_all = len(ps_)
@@ -527,7 +535,7 @@ def main():
             sens["warm"].append(w_["dN"] / w_["mean_dsst"])
             sens["cool"].append(c_["dN"] / c_["mean_dsst"])
             sens["avg"].append((w_["dN"] - c_["dN"]) / (w_["mean_dsst"] - c_["mean_dsst"]))
-        yp = np.load(sorted(gd.glob("warm-*.npz"))[0])["annual"].shape[0]
+        yp = np.load(sorted(gd.glob("warm-*.npz"))[0])["annual"].shape[0] - sp
         mdsst = np.median([r["warm"]["mean_dsst"] for r in ps_])
         sig_av = sig_N * np.sqrt(2 / yp) / abs(2 * mdsst)
         fig, axs = plt.subplots(1, 3, figsize=(15, 3.6))
@@ -572,12 +580,13 @@ def main():
         fig, ax = plt.subplots(figsize=(8, 3.2))
         yy = np.array(e3src["years"])[:nyr]
         ax.plot(yy, tgt, color=COL["E3SM"], lw=2, label="E3SM AMIP (target)")
-        ax.plot(yy, recon - recon.mean(), color=COL["v9-fix"], lw=1.6, ls="--", label="v9-fix Green's functions × E3SM SST")
+        ax.plot(yy, recon - recon.mean(), color=COL[glab], lw=1.6, ls="--", label=f"{glab} Green's functions × E3SM SST")
         for m, e in emuN.items():
             ax.plot(yy[:len(e)], e - e.mean(), color=COL[m], lw=1, alpha=0.7, label=f"{m} AMIP free run (2000-2009)")
         ax.set_ylabel("net TOA anomaly (W/m²)"); ax.legend(frameon=False, fontsize=8)
         fig.savefig(out / "gfmip_reconstruction.png"); plt.close(fig)
-        summ["gfmip"] = {"model": "v9-fix", "n_patches": len(ps_), "n_patches_run": n_all, "patch_years": int(yp), "sigma_N": sig_N,
+        summ["gfmip"] = {"model": glab, "official_patches": gtag == "v10", "control_years": int(ctl["annual"].shape[0] - sp),
+                         "median_mean_dsst_per_K": float(mdsst / 2.0), "n_patches": len(ps_), "n_patches_run": n_all, "patch_years": int(yp), "sigma_N": sig_N,
                          "sigma_avg_W_m2_K": float(sig_av), "control_N": Nc,
                          "frac_significant_avg": float(np.mean(np.abs(sens["avg"]) > 2 * sig_av)),
                          "warm_cool_corr": float(np.corrcoef(sens["warm"], sens["cool"])[0, 1]),

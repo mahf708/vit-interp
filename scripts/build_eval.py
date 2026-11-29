@@ -33,18 +33,18 @@ def main():
     img = lambda n, alt: _img(f"eval/{n}", alt) if (d / n).exists() else ""  # noqa: E731
     M = s["models"]
     parts = [f"""<h1>Evaluation against E3SM: the leading candidates</h1>
-<p class="lede">The analyses of the Ai2 Climate Emulator papers, applied to v8, v9-fix, v9-fix with the top-level small-scale
-damping, and <b>v10</b>: the v9-fix network run with a weak scale-selective dissipation of the state, which removes the
-grid-scale instability behind the old 10–13-year runaway (see <a href='#stability'>stability</a>). Free runs cover {s['period']}, the decade in which every candidate holds a realistic climate (see <a href='#stability'>stability</a>; the blind years 2011–2015 are used for forecasts),
-{', '.join(f'{m}: {n} noise seeds' for m, n in s['seeds'].items())}, all with true forcings, prescribed ocean temperature,
-the correctors, patch jitter and the seam filter (v10 applies the seam filter and its dissipation before the correctors). E3SM and every model are processed by the same code
-(<code>scripts/climate_run.py</code>, <code>scripts/climate_analysis.py</code>). Sources: Duncan et al. (2024, ACE on E3SMv2,
-precipitation), Wu et al. (2025, ACE2 SST Green's functions for E3SMv3; 2026, the stochastic coupled E3SMv3 emulator),
-Clark et al. (2025, ACE2-SOM), McGibbon et al. (2026, ACE2.5-ERA5). Where a paper's analysis needs something this AMIP
-setup does not have (a slab or dynamic ocean, CO₂ forcing), the closest equivalent is used and said so.</p>
-<nav class="muted"><a href="#mean">Time-mean climate</a><a href="#precip">Precipitation</a><a href="#evolution">Climate evolution</a>
-<a href="#variability">Variability</a><a href="#tc">Tropical cyclones</a><a href="#weather">Weather</a><a href="#gfmip">SST Green's functions</a>
-<a href="#stability">Stability</a><a href="#scorecard">Scorecard</a></nav>"""]
+<p class="lede">The analyses of the Ai2 Climate Emulator papers (Duncan et al. 2024; Wu et al. 2025, 2026; Clark et al. 2025;
+McGibbon et al. 2026) applied to v8, v9-fix, v9-fix with top-level damping, and <b>v10</b>: the v9-fix network run with a weak
+state dissipation that removes the grid-scale instability behind the old 10–13-year runaway.</p>
+<p class="muted">Free runs: {s['period']} with true forcings and prescribed ocean temperature,
+{', '.join(f'{m}: {n} seeds' for m, n in s['seeds'].items())}; all with the correctors, patch jitter and the seam filter (v10 applies
+the filter and its dissipation before the correctors). E3SM and every model go through the same code
+(<code>scripts/climate_run.py</code>, <code>scripts/climate_analysis.py</code>). Where a paper's analysis needs something this AMIP
+setup lacks (a slab or dynamic ocean, CO₂ forcing), the closest equivalent is used and said so.</p>
+<nav class="toc"><div><b>Summary</b><a href="#scorecard">Scorecard</a><a href="#stability">Long-term stability</a></div>
+<div><b>Mean climate</b><a href="#mean">Time means</a><a href="#precip">Precipitation</a><a href="#evolution">Evolution and energy</a></div>
+<div><b>Variability</b><a href="#variability">ENSO, MJO, vortex</a><a href="#tc">Tropical cyclones</a></div>
+<div><b>Responses</b><a href="#weather">Weather and calibration</a><a href="#gfmip">SST Green's functions</a></div></nav>"""]
     # time mean
     tm = s["time_mean_rmse"]
     keys = ["PS", "TS", "T_0", "T_3", "T_7", "U_0", "U_3", "U_7", "specific_total_water_7", "surface_precipitation_rate",
@@ -196,7 +196,8 @@ setup does not have (a slab or dynamic ocean, CO₂ forcing), the closest equiva
                    "scr-sdTUV01": "state dissipation, eps 0.01 (T, U, V)"}
         rows_s = [[scr_lab.get(k, k), f"{v['V_3']['band'][0]:.3g}", f"{v['V_3']['band'][-1]:.3g}", f"{v['V_3']['slope']:+.2f}",
                    f"{v['T3_rmse']:.3f}"] for k, v in scr.items()]
-        gl = {"gate-sd02": "v10 (eps 0.02, T, U, V, q)", "gate-sdTUV01": "eps 0.01, T, U, V only"}
+        gl = {"gate-sd02": "v10 (eps 0.02, T, U, V, q)", "gate-sdTUV01": "eps 0.01, T, U, V only",
+              "gate-sd02h": "v10 with unaccounted heating 0.9"}
         rows_g = []
         for k, v in gate.items():
             tr, md = v["trend_per_decade"], v["max_dev"]
@@ -259,6 +260,32 @@ setup does not have (a slab or dynamic ocean, CO₂ forcing), the closest equiva
                      + _table(["model", "years run", "T_7, first 5 years (K)", "year T_7 first departs by > 2 K", "T_7 at the end (K)"], rows)
                      + ("<p>Global T_3 error (K) by year of the 2000–2015 free runs (seed 0):</p>"
                         + _table(["model"] + [str(y) for y in yrs], rows2) if rows2 else ""))
+    # unaccounted-heating sensitivity (analysis-heat/: WITH_HEATING_ARM=1 climate_analysis.py --out .../analysis-heat)
+    hs_p = SRC.parent / "analysis-heat" / "summary.json"
+    if hs_p.exists() and st:
+        hs = json.loads(hs_p.read_text())
+        a0, a1 = "v10 (v9-fix + state dissipation)", "v10, heating 0.9"
+        if a0 in hs["models"] and a1 in hs["models"]:
+            tmh, en = hs["time_mean_rmse"], hs["energy"]
+            rows_h = [[lab] + [f"{tmh[k][m]['rmse']:.3g}" for k in ("T_0", "T_3", "T_7", "U_3", "PS", "FLUT")]
+                      + [f"{hs['annual']['T_7'][m]['corr']:.2f}", f"{en[m]['mean_net_flux']:+.2f}"]
+                      for lab, m in (("0.6 W/m² (trained, released)", a0), ("0.9 W/m²", a1))]
+            rows_h.append(["E3SM"] + ["–"] * 7 + [f"{en['E3SM']['mean_net_flux']:+.2f}"])
+            gh = gate.get("gate-sd02h-s0") or {}
+            ghs = (f" Its 50-year repeating-2010 run is also stable (worst level drift "
+                   f"{max(abs(gh['trend_per_decade'][f'T_{k}']) for k in range(8)):.3f} K/decade)." if gh else "")
+            si = max(i for i, x in enumerate(parts) if "<h2 id='stability'" in x)
+            parts[si] += ("<h3 id='heating'>The energy corrector's unaccounted heating: 0.6 or 0.9 W/m²?</h3>"
+                         "<p>The energy corrector adds a constant unaccounted heating so that the predicted fluxes close E3SM's "
+                         "energy budget. Every version was trained with 0.6 W/m², estimated from daily samples of the data, which "
+                         "alias the diurnal cycle; sampling every 6-hourly step gives E3SM's actual residual, +0.89 W/m² "
+                         "(<code>scripts/budget_residuals.py --stride 1</code>). Running v10 with 0.9 makes its energy budget match "
+                         "E3SM's, but the network learned to compensate for the 0.6 it was trained with, so skill moves both ways "
+                         "(2000–2009, 3 seeds; time-mean RMSE):" + ghs + " The release keeps the trained value; the proper fix is "
+                         "to retrain with 0.9.</p>"
+                         + _table(["unaccounted heating", "T_0 (K)", "T_3 (K)", "T_7 (K)", "U_3 (m/s)", "PS (Pa)", "FLUT (W/m²)",
+                                   "annual T_7 corr", "net flux into the atmosphere (W/m²)"], rows_h))
+
     # scorecard
     tm = s["time_mean_rmse"]
     def best(vals, low=True):
@@ -272,12 +299,12 @@ setup does not have (a slab or dynamic ocean, CO₂ forcing), the closest equiva
             ("zonal-mean T profile, mass-weighted RMSE (K)", s["zonal_T"], True),
             ("ENSO precipitation regression, pattern corr", {m: s["enso"][m]["precip"]["corr"] for m in M}, False),
             ("MJO lag correlation, pattern corr", {m: s["mjo"][m]["pattern_corr"] for m in M}, False),
-            ("monthly variability ratio, T_0 (1 = right)", {m: abs(s["monthly_std_ratio"][m]["T_0"] - 1) for m in M}, True),
+            ("monthly variability of T_0: |ratio to E3SM − 1| (0 = right)", {m: abs(s["monthly_std_ratio"][m]["T_0"] - 1) for m in M}, True),
             ("annual near-surface T: correlation with E3SM", {m: s["annual"]["T_7"][m]["corr"] for m in M}, False),
             ("tropical cyclone count, |log ratio| to E3SM", {m: abs(__import__('math').log(s["tc"][m]["per_year"] / s["tc"]["E3SM"]["per_year"])) for m in M}, True)):
         b = best(vals, low)
         card.append([lab] + [("<b>" if m == b else "") + f"{vals[m]:.3g}" + ("</b>" if m == b else "") for m in M])
-    parts.append("<h2 id='scorecard'>Scorecard (2000–2009)</h2>" + _table(["metric"] + M, card)
+    parts.append("<h2 id='scorecard'>Summary scorecard (2000–2009)</h2>" + _table(["metric"] + M, card)
                  + "<p><b>Summary.</b> v10 is the best or tied on every scorecard metric and is the only candidate that "
                    "is stable: 50 years under repeating forcing with no measurable drift. Removing the grid-scale ripple also "
                    "improves the decade itself, because the ripple was already growing inside it and quietly degrading the "
@@ -287,8 +314,12 @@ setup does not have (a slab or dynamic ocean, CO₂ forcing), the closest equiva
                    "limitations remain: about 53–60% of E3SM's small-scale precipitation power (v10 slightly the lowest, the "
                    "dissipation's one visible cost), the rarest tropical extremes slightly weak, and under-dispersed ensembles "
                    "at short leads.</p>")
-    body = "".join(parts)
-    (OUT / "evaluation.html").write_text(_page("Evaluation against E3SM", body, up="index.html"))
+    # order: overview, the summary scorecard, stability, then the analyses paper by paper
+    head, rest = parts[0], parts[1:]
+    first = [x for x in rest if "<h2 id='scorecard'" in x] + [x for x in rest if "<h2 id='stability'" in x]
+    rest = [x for x in rest if x not in first]
+    body = head + "".join(first) + "<div class='part'>The analyses, one by one</div>" + "".join(rest)
+    (OUT / "evaluation.html").write_text(_page("Evaluation against E3SM", body, here="evaluation.html"))
     print("wrote", OUT / "evaluation.html")
 
 

@@ -190,6 +190,30 @@ VERSIONS = [
         ],
         "changes": "3D tokens with vertical attention heads; trained from scratch",
     },
+    {
+        "name": "v10",
+        "title": "v8 continued against its hidden cold bias (v9-fix), run with a weak state dissipation: stable for 50+ years",
+        "run": "v9-fix",
+        "checkpoint": "vit-p4-d384-l8/release/v10.pt",
+        "headline_eval": "eval-y2010-jf",
+        "stages": [("1 epoch from v8: area-weighted CRPS + raw-bias penalty", ".")],
+        "evals": [("v10 network (v9-fix) + jitter + seam filter, 2010", "eval-y2010-jf")],
+        "recipe": [
+            "Weights: v8 continued one epoch (lr 2e-5) with the CRPS area-weighted and a penalty on the network's raw "
+            "(pre-corrector) global-mean T and water tendency bias, which v8 hid behind the energy corrector (\"v9-fix\").",
+            "Inference recipe, stored in the checkpoint (<code>ck[\"inference\"]</code>): a weak 8th-order meridional "
+            "dissipation of the <i>state</i> every step on all levels of T, U, V and water (<code>vit_interp.filters.StateDissipation</code>, "
+            "eps 0.02), and the seam filter, both applied before the correctors. It removes the grid-scale meridional ripple "
+            "(period 2.8 rows) whose exponential growth made every earlier version run away after 10–13 years.",
+            "Stable for 50+ years (3 seeds, repeating 2010 forcing; every level drifts < 0.02 K/decade), and the best 2000–2009 "
+            "climate of any version (see the <a href=\"../evaluation.html\">evaluation page</a>). Forecast skill is v9-fix's: "
+            "5-day ACC within 0.01 of v8.",
+            "Load: <code>pg.load(\"v10\")</code> (Hugging Face <code>v10/v10.pt</code>); <code>pg.rollout</code>, "
+            "<code>scripts/climate_run.py --ckpt v10</code> and <code>long_run.py</code> apply the recipe. Hooks and circuits "
+            "see the network itself.",
+        ],
+        "changes": "raw-bias fine-tune of v8 + state dissipation at inference",
+    },
 ]
 
 
@@ -497,16 +521,32 @@ h3{margin-top:1.6em}p.lede{color:var(--fg2);font-size:1.08rem}code{font-size:.9e
 .tw{overflow-x:auto}table{border-collapse:collapse;margin:.6em 0;font-size:.92rem}th,td{border-bottom:1px solid var(--line);padding:6px 10px;text-align:left;vertical-align:top}
 th{color:var(--fg2);font-weight:600}img.fig{max-width:100%;height:auto;border:1px solid var(--line);border-radius:6px;margin:.4em 0}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}
+.grid4{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
 .split2{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:16px;align-items:center}
 @media (max-width:700px){.split2{grid-template-columns:1fr}}.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 14px}
 .kpi{font-size:1.7rem;font-weight:650}.muted{color:var(--fg2);font-size:.9rem}a{color:var(--acc)}nav a{margin-right:14px}
 .tag{display:inline-block;font-size:.78rem;padding:1px 8px;border-radius:10px;border:1px solid var(--line);color:var(--fg2)}
 .tag.released{border-color:#1baf7a}.tag.training{border-color:#eda100}
+nav.site{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line);padding:8px 0;margin-bottom:12px;
+ display:flex;flex-wrap:wrap;gap:4px 16px;font-size:.95rem}nav.site a{margin:0;text-decoration:none}nav.site a.here{font-weight:650;color:var(--fg)}
+nav.toc{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px 16px;margin:1em 0}
+nav.toc div{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 12px}
+nav.toc b{display:block;font-size:.85rem;color:var(--fg2);text-transform:uppercase;letter-spacing:.03em;margin-bottom:2px}
+nav.toc a{display:inline-block;margin:0 10px 0 0}
+details.history{border:1px solid var(--line);border-radius:8px;padding:6px 14px;margin-top:2em;background:var(--card)}
+details.history>summary{cursor:pointer;font-size:1.25rem;font-weight:650;padding:6px 0}
+.part{margin-top:2.6em;font-size:.85rem;text-transform:uppercase;letter-spacing:.05em;color:var(--fg2)}
 """
 
 
-def _page(title: str, body: str, up: str = "") -> str:
-    nav = f'<nav class="muted"><a href="{up}index.html">← all versions</a></nav>' if up else ""
+SITE_NAV = [("index.html", "Overview"), ("evaluation.html", "Evaluation vs E3SM"), ("index.html#versions", "Versions"),
+            ("index.html#interpretability", "Interpretability"), ("training.html", "Training"),
+            ("architecture.html", "Architecture explorer"), ("index.html#notebooks", "Notebooks")]
+
+
+def _page(title: str, body: str, up: str = "", here: str = "") -> str:
+    nav = '<nav class="site">' + "".join(
+        f'<a href="{up}{h}"{" class=here" if h == here else ""}>{t}</a>' for h, t in SITE_NAV) + "</nav>"
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" '
             f'content="width=device-width,initial-scale=1"><title>{html.escape(title)}</title><style>{CSS}</style>'
             f"</head><body><main>{nav}{body}<p class='muted' style='margin-top:3em'>Updated "
@@ -1837,6 +1877,15 @@ def _explorer_versions(out: Path) -> None:
         if anchor not in s:
             return
         s = s.replace(anchor, block + anchor, 1)
+    nav = ('<!--sitenav--><style>nav.site{position:sticky;top:0;z-index:5;background:var(--bg,#fcfcfb);border-bottom:1px solid #e4e3df;'
+           'padding:8px 0;margin-bottom:12px;display:flex;flex-wrap:wrap;gap:4px 16px;font-size:.95rem}nav.site a{text-decoration:none}'
+           'nav.site a.here{font-weight:650}</style><nav class="site">' + "".join(
+               f'<a href="{h}"{" class=here" if h == "architecture.html" else ""}>{t}</a>' for h, t in SITE_NAV) + "</nav><!--/sitenav-->")
+    if "<!--sitenav-->" in s:
+        i, j = s.index("<!--sitenav-->"), s.index("<!--/sitenav-->") + len("<!--/sitenav-->")
+        s = s[:i] + nav + s[j:]
+    else:
+        s = s.replace('<p class="muted"><a href="index.html">← results</a></p>', nav, 1)
     p.write_text(s)
 
 
@@ -1888,6 +1937,67 @@ their column, and the MLPs act token by token. Inside the network every exchange
 coupling between levels; the output convolution carries most of the rest: see <a href="#inside-v8">Inside v8</a>).</figcaption></figure>"""
 
 
+def status_section(summ: list[dict]) -> str:
+    """'Where things stand': the current model, the headline findings with links, which checkpoint to use for what, and
+    what is in progress. Numbers come from the evaluation outputs (climate/analysis)."""
+    A = Path("/lcrc/globalscratch/ac.ngmahfouz/vit-interp/climate/analysis")
+    try:
+        es = json.loads((A / "summary.json").read_text())
+        gate = json.loads((A / "gate.json").read_text())
+    except (OSError, ValueError):
+        return ""
+    v10 = next((m for m in es["models"] if m.startswith("v10 (")), None)
+    if v10 is None:
+        return ""
+    g = [v for k, v in gate.items() if k.startswith("gate-sd02-")]
+    worst = max(abs(v["trend_per_decade"][f"T_{k}"]) for v in g for k in range(8)) if g else float("nan")
+    yrs = min(v["years"] for v in g) + 1 if g else 0
+    t3 = es["time_mean_rmse"]["T_3"]
+    v8 = next((x for x in summ if x["v"]["name"] == "v8"), None)
+    acc = " / ".join(f"{v8['eval']['skill'][x]['5d']['acc']:.2f}" for x in ACC_VARS) if v8 and v8["eval"] else "–"
+    tc = es["tc"]
+    cards = (f'<div class="grid4"><div class="card"><div class="muted">use for long runs</div><div class="kpi">v10</div>'
+             f'<div class="muted"><code>pg.load("v10")</code>: v9-fix weights + state dissipation</div></div>'
+             f'<div class="card"><div class="muted">stable under repeating forcing</div><div class="kpi">{yrs} years</div>'
+             f'<div class="muted">{len(g)} seeds, worst drift {worst:.3f} K/decade</div></div>'
+             f'<div class="card"><div class="muted">2000–2009 time-mean T_3 error</div><div class="kpi">{t3[v10]["rmse"]:.2f} K</div>'
+             f'<div class="muted">v8 {t3["v8"]["rmse"]:.2f} K; noise floor {t3[v10]["noise_floor"]:.2f} K</div></div>'
+             f'<div class="card"><div class="muted">5-day anomaly correlation (PS / T_7 / U_3 / V_3)</div><div class="kpi" style="font-size:1.3rem">{acc}</div>'
+             f'<div class="muted">v8; v10 is within 0.01</div></div></div>')
+    finds = [
+        f"<b>v10 holds a steady climate for {yrs}+ years</b> and is the best emulator of E3SM's 2000–2009 climate on every "
+        f"scorecard metric (annual near-surface T correlation {es['annual']['T_7'][v10]['corr']:.2f}, "
+        f"{tc[v10]['per_year']:.0f} tropical cyclones a year against E3SM's {tc['E3SM']['per_year']:.0f}). "
+        "<a href='evaluation.html'>Evaluation vs E3SM</a>",
+        "<b>Why earlier versions ran away after 10–13 years:</b> a grid-scale meridional ripple (period 2.8 rows) that the "
+        "network amplifies by ~0.1% per step, hidden from it by the patch embedding's blur; the first two MLPs write it. "
+        "A weak state dissipation removes it. <a href='evaluation.html#stability'>Stability</a>",
+        "<b>Emergent dynamics:</b> without being told any physics, the emulator reproduces the slow, balanced atmosphere "
+        "(a Matsuno–Gill response, geostrophic adjustment, Kelvin waves, baroclinic structure) and damps fast unbalanced "
+        "motion. <a href='#emergent'>Emergent dynamics</a>",
+        "<b>Circuits and laws:</b> Rossby-wave behaviour and its LAWFUL circuit, edge-attribution circuits for jet-level "
+        "wind, and what v8's vertical heads carry between levels. <a href='#rossby'>Rossby waves</a> · "
+        "<a href='#circuits'>Circuits</a> · <a href='#inside-v8'>Inside v8</a>",
+    ]
+    use = _table(["for", "checkpoint", "why"], [
+        ["multi-year and climate runs", "<code>v10</code>", "stable for 50+ years; best climate"],
+        ["forecasts (1–10 days)", "<code>v8</code> or <code>v10</code>", "best skill; v10 equals v8 within 0.01"],
+        ["3D interpretability (levels, vertical heads)", "<code>v8</code>", "the circuits, LAWFUL and probes on this site"],
+        ["2D interpretability, the hackathon notebooks", "<code>v2</code> (default <code>pg.load()</code>)", "notebooks 00–07"],
+        ["a stochastic 2D model", "<code>v3</code> / <code>v4</code>", "noise-conditioned norms, CRPS-trained"],
+    ])
+    prog = [
+        "<b>SST Green's functions with v10</b> (GFMIP protocol, official patches, 20-year control, 10-year patches)",
+        "<b>v10-net</b>: a fine-tune that teaches the network itself to damp the ripple, so it is stable without the dissipation",
+        "<b>36-year runs over 1980–2015</b> with real forcing (3 seeds, E3SM alongside)",
+        "<b>Retraining with the corrected unaccounted heating</b> (E3SM's residual is 0.9 W/m², not the 0.6 used so far)",
+    ]
+    return ("<h2 id='status'>Where things stand</h2>" + cards
+            + "<h3>Headline findings</h3><ul>" + "".join(f"<li>{x}</li>" for x in finds) + "</ul>"
+            + "<h3>Which checkpoint for what</h3>" + use
+            + "<h3>In progress</h3><ul>" + "".join(f"<li>{x}</li>" for x in prog) + "</ul>")
+
+
 def build(out: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
     summ = [version_page(v, out) for v in VERSIONS]
@@ -1912,41 +2022,59 @@ def build(out: Path) -> None:
                 f'<div class="muted">{"then drifts" if m.get("blowup") else "stable"}</div></div></div>')
     nbs = notebooks_html(out)
     nb_list = "".join(f'<li><a href="{h}">{s}</a>: {html.escape(NB_TITLES.get(s, ""))}</li>' for s, h in nbs)
-    body = f"""<nav class="muted"><a href="#architecture">Architecture</a><a href="training.html">Training</a><a href="#versions">Versions</a><a href="#stability">Stability</a><a href="#decade">Decade runs</a><a href="#threed">3D model</a><a href="#rossby">Rossby waves</a><a href="#circuits">Circuits</a><a href="#inside-v8">Inside v8</a><a href="#emergent">Emergent dynamics</a><a href="#v9">v9</a><a href="#notebooks">Notebooks</a></nav>
-<h1>Inside a ViT emulator of E3SM</h1>
+    toc = ('<nav class="toc">'
+           '<div><b>Start here</b><a href="#status">Where things stand</a><a href="evaluation.html">Evaluation vs E3SM</a></div>'
+           '<div><b>Models</b><a href="#versions">Versions</a><a href="training.html">Training</a><a href="architecture.html">Architecture</a></div>'
+           '<div><b>Interpretability</b><a href="#architecture">How we dissect it</a><a href="#rossby">Rossby waves</a>'
+           '<a href="#circuits">Circuits</a><a href="#inside-v8">Inside v8</a><a href="#emergent">Emergent dynamics</a></div>'
+           '<div><b>History &amp; hands-on</b><a href="#history">How we got here</a><a href="#notebooks">Notebooks</a></div></nav>')
+    body = f"""<h1>Inside a ViT emulator of E3SM</h1>
 <p class="lede">A close-to-vanilla Vision Transformer that steps E3SMv3 (1°, AMIP) forward 6 hours, built to be taken apart for the
-interpretability hackathon: attention heads, circuits (Vi-CD) and physical laws (LAWFUL), with <a href="https://github.com/mahf708/exege">exege</a>. Checkpoints and latent archives are on Hugging Face:
-<a href="https://huggingface.co/mahf708/vit-interp-e3sm">mahf708/vit-interp-e3sm</a> and
-<a href="https://huggingface.co/datasets/mahf708/vit-interp-e3sm-latents">mahf708/vit-interp-e3sm-latents</a>
-(and the 2010 inputs, <a href="https://huggingface.co/datasets/mahf708/vit-interp-e3sm-2010">mahf708/vit-interp-e3sm-2010</a>);
-code and notebooks: <a href="https://github.com/mahf708/vit-interp">github.com/mahf708/vit-interp</a>.
-4°×4° patches (4050 tokens), 8 pre-LN blocks × 6 heads, all horizontal mixing in attention; everything evaluated on <b>2010</b>, which was never trained on (it did pick the best epoch of each stage: see <a href=\"training.html#m-select\">how checkpoints were chosen</a>).</p>
-<p><a href=\"training.html\" class=\"tag released\" style=\"font-size:.95rem;padding:4px 12px\">How the models were trained: curriculum and methods →</a></p>
-{kpis}
-{architecture_section(out)}
+interpretability hackathon: attention heads, circuits (Vi-CD) and physical laws (LAWFUL), with <a href="https://github.com/mahf708/exege">exege</a>.
+Checkpoints: <a href="https://huggingface.co/mahf708/vit-interp-e3sm">mahf708/vit-interp-e3sm</a>; latent archives:
+<a href="https://huggingface.co/datasets/mahf708/vit-interp-e3sm-latents">mahf708/vit-interp-e3sm-latents</a>; 2010 inputs:
+<a href="https://huggingface.co/datasets/mahf708/vit-interp-e3sm-2010">mahf708/vit-interp-e3sm-2010</a>; code and notebooks:
+<a href="https://github.com/mahf708/vit-interp">github.com/mahf708/vit-interp</a>.</p>
+{toc}
+{status_section(summ)}
+<div class="part">Part I · Models</div>
 <h2 id="versions">Versions</h2>
-<p>Each version has its own page with its recipe, training curves and evaluation. Every version is scored the same way:
-a year-long free run on 2010 with true forcing and prescribed SST, and 1–10-day forecasts from 8 starts against persistence and climatology.</p>
+<p>Each version has its own page with its recipe, training curves and evaluation (<a href="training.html">how they were trained</a>).
+Every version is scored the same way: a year-long free run on 2010 with true forcing and prescribed SST, and 1–10-day forecasts
+from 8 starts against persistence and climatology. 2010 was never trained on (it did pick the best epoch of each stage:
+see <a href="training.html#m-select">how checkpoints were chosen</a>). The climate of the leading candidates over 2000–2015 and
+beyond is on the <a href="evaluation.html">evaluation page</a>.</p>
 {versions_table(summ)}
 <p class="muted">* <b>Climate holds:</b> days the year-long free run's global means stay close to E3SM's (near-surface temperature within 2 K,
 level-7 water within 10%, surface pressure within 100 Pa, jet-level wind within 3 m/s; one-day means, first breach of any). The <b>free run</b>
-column is the older, laxer criterion (global near-surface temperature off by more than 30 K).</p>
+column is the older, laxer criterion (global near-surface temperature off by more than 30 K). v10's year-long run is the v9-fix network
+with jitter and the seam filter; its multi-year runs with the state dissipation are on the evaluation page.</p>
 {_img("versions_acc.png", "anomaly correlation vs lead, all evaluated versions") if has_cmp else ""}
-{stability_section(out)}
-{decade_section(out)}
-{threed_section(out)}
+<div class="part">Part II · Interpretability</div>
+<span id="interpretability"></span>
+{architecture_section(out)}
 {analysis_sections(out, analysed)}
 {rossby_versions(out)}
 {inside_v8_section(out)}
 {emergent_section(out)}
+<p>The mechanism of the long-run instability (which wavelength the network amplifies, and which components write it) is on the
+<a href="evaluation.html#stability">evaluation page</a>.</p>
+<div class="part">Part III · How we got here</div>
+<details class="history" id="history"><summary>Stability, version by version: from 2-month free runs to 50-year runs</summary>
+<p class="muted">The record of how each instability was found and fixed, in order. The current state is summarized above and on the
+evaluation page.</p>
+{stability_section(out)}
+{decade_section(out)}
+{threed_section(out)}
 {v9_section(out)}
+</details>
 <h2 id="notebooks">Hackathon notebooks (00–07 executed on {current["v"]["name"]}, 08 on v8)</h2><ul>{nb_list}</ul>
 <p class="muted">Run them on Swing: <code>HACKATHON.md</code> in the vit-interp repository; the exege layers are on the
 <code>mahf708/circuits</code> branch of exege.</p>"""
     _explorer_versions(out)
     from build_training import training_page
     training_page(RUNS, out, _page)
-    (out / "index.html").write_text(_page("ViT emulator internals", body))
+    (out / "index.html").write_text(_page("ViT emulator internals", body, here="index.html"))
     for p in out.rglob("*"):
         p.chmod(0o755 if p.is_dir() else 0o644)
     out.chmod(0o755)

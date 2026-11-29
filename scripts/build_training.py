@@ -24,6 +24,7 @@ STEP_SECONDS = {
     "vit4-p4-d384-l8/long": 0.664,
     "vit5a-p4-d384-l8/long": 1.05, "vit6-p4-d384-l8/long": 1.10, "vit7-p4-d384-l8/long": 1.18,
     "s3d-split-d384-rope/stage1": 0.672, "f3d-rope/long": 3.2,
+    "v9-fix": 3.44, "v10-net": 4.1,
 }
 
 # Each version's full lineage, oldest stage first: (stage dir, role). Roles: "own" (trained for this
@@ -42,11 +43,12 @@ LINEAGE = {
     "v7": [("vit2-p4-d384-l8/stage1", "inherited"), ("vit3-p4-d384-l8/stage1", "inherited"),
            ("vit4-p4-d384-l8/long", "inherited"), ("vit5a-p4-d384-l8/long", "own"),
            ("vit6-p4-d384-l8/long", "own"), ("vit7-p4-d384-l8/long", "own")],
-    "3D": [("s3d-split-d384-rope/stage1", "own"), ("f3d-rope/long", "own")],
+    "v8": [("s3d-split-d384-rope/stage1", "own"), ("f3d-rope/long", "own")],
+    "v10": [("s3d-split-d384-rope/stage1", "inherited"), ("f3d-rope/long", "inherited"), ("v9-fix", "own")],
 }
 RELEASED_FROM = {"v1": "vit-p4-d384-l8/ft2/ft8", "v2": "vit2-p4-d384-l8/ft8",
                  "v3": "vit3-p4-d384-l8/ft8", "v4": "vit4-p4-d384-l8/long",
-                 "v7": "vit7-p4-d384-l8/long", "3D": ""}
+                 "v7": "vit7-p4-d384-l8/long", "v8": "f3d-rope/long", "v10": "v9-fix"}
 
 COLORS = {1: "#2a78d6", 4: "#1baf7a", 8: "#eda100", "rand": "#eb6834"}
 
@@ -173,7 +175,7 @@ def curriculum_svg(runs: Path) -> str:
             dash = ' stroke-dasharray="4 3" stroke="var(--fg2)" stroke-width="1.5" fill-opacity="0.3"' \
                 if role == "extension" else ""
             title = (f"{s['rel']}: {length}, {_loss(s['a'])}, {s['epochs_run']} epochs, "
-                     f"{s['gpu_h']:.1f} GPU-h" + (" (inherited)" if role == "inherited" else "")
+                     + (f"{s['gpu_h']:.1f} GPU-h" if s['gpu_h'] is not None else "GPU-h n/a") + (" (inherited)" if role == "inherited" else "")
                      + (" (after the release)" if role == "extension" else ""))
             out.append(f'<g><title>{html.escape(title)}</title><rect x="{x:.1f}" y="{y + 6}" width="{w - 2:.1f}" '
                        f'height="28" rx="4" fill="{col}" opacity="{op}"{dash}/>')
@@ -318,7 +320,7 @@ def training_page(runs: Path, out: Path, page, eval_lookup=None) -> None:
               '<span><i style="background:#888;opacity:.35"></i>inherited from an earlier version</span>'
               '<span><i style="border:1.5px dashed #888;background:transparent"></i>after the release</span>'
               '<span>▼ released checkpoint</span></p>')
-    tables = "".join(f'<h3 id="{v}">{v if v != "3D" else "3D (ViViT-style), in training"}</h3>{curriculum_table(runs, v)}' for v in LINEAGE)
+    tables = "".join(f'<h3 id="{v}">{ {"v8": "v8 (3D, ViViT-style)", "v10": "v10 (v8 + raw-bias fine-tune; state dissipation at inference)"}.get(v, v) }</h3>{curriculum_table(runs, v)}' for v in LINEAGE)
     body = f"""<style>{CSS_EXTRA}</style>
 <nav class="muted"><a href="#curriculum">Curriculum</a><a href="#methods">Methods</a><a href="#tables">Exact stages</a></nav>
 <h1>How the models were trained</h1>
@@ -350,4 +352,4 @@ Every stage validated on 2010. Validation losses compare within a version's MSE 
 wall-clock was ~10–25% longer. v1's 4-step training ran as two stages because the first (<code>stage2</code>) hit its 2-hour
 limit after 2 of 4 epochs; an abandoned 4-step attempt from epoch 19 of stage 1 (<code>ft/ft4</code>) is not part of any release.</p>
 {tables}"""
-    (out / "training.html").write_text(page("How the models were trained", body, up="./"))
+    (out / "training.html").write_text(page("How the models were trained", body, here="training.html"))
