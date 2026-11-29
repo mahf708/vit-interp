@@ -19,9 +19,10 @@ import numpy as np  # noqa: E402
 
 ROOT = Path("/lcrc/globalscratch/ac.ngmahfouz/vit-interp")
 CLIM = ROOT / "climate"
-MODELS = {"v8": "v8", "v9-fix": "v9fix", "v9-fix + top damping": "v9fixdamp", "v10 (v9-fix + state dissipation)": "v9fixsd"}
+MODELS = {"v8": "v8", "v9-fix": "v9fix", "v9-fix + top damping": "v9fixdamp", "v10 (v9-fix + state dissipation)": "v9fixsd",
+          "v10, heating 0.9": "v9fixsdh"}
 COL = {"E3SM": "#111111", "v8": "#2a78d6", "v9-fix": "#eb6834", "v9-fix + top damping": "#1baf7a",
-       "v10 (v9-fix + state dissipation)": "#8e44ad"}
+       "v10 (v9-fix + state dissipation)": "#8e44ad", "v10, heating 0.9": "#c0392b"}
 GATE = "gate-sd02"  # 50-year repeating-2010 runs of v10 (climate_run.py --repeat 2010 --n-years 50 --state-diss 0.02)
 INK2, SURF = "#52514e", "#fcfcfb"
 LV = 2.501e6

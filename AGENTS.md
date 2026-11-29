@@ -80,7 +80,10 @@ cache = {}; em.step(x.to(next(em.parameters()).device), cache=cache, names={"blo
 - **Known model limits:** good to ~5 days (5-day ACC 0.85–0.92). Without help, free runs go unstable after 2–5 months:
   4° patch-period noise grows every step until a hot spot (Tibet for v4, the poles for v2) spreads. `pg.rollout` turns on
   the seam filter (`vit_interp.filters.SeamFilter`) for runs over 10 days, plus patch jitter (`PatchJitter`) for models
-  trained with it (v7), and applies the checkpoint's correctors; v7 then holds a realistic climate for 6.6–10 years (3 seeds). Jitter
+  trained with it (v7), and applies the checkpoint's correctors; v7 then holds a realistic climate for 6.6–10 years (3 seeds),
+  v8/v9 for 10–13 years. **v10** (`pg.load("v10")`: v9-fix weights + an inference recipe stored in the checkpoint, a weak
+  state dissipation `vit_interp.filters.StateDissipation` and the seam filter before the correctors) is stable for 50+ years:
+  the earlier runaways start as a grid-scale meridional ripple (period 2.8 rows) that the dissipation removes. Jitter
   and the filter run outside the network, but with jitter on, hooks see a shifted grid: record hooks without it.
   Prefer few-day questions for circuits.
 - Tests: `python -m pytest -q tests` (CPU, a few minutes).

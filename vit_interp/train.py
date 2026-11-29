@@ -145,6 +145,12 @@ def main():
     p.add_argument("--crps-alpha", type=float, default=1.0, help="1: fair CRPS; <1: almost fair")
     p.add_argument("--crps-area-weighted", action="store_true",
                    help="area-weight the CRPS (ACE's is a plain grid mean, which overweights polar cells)")
+    p.add_argument("--ripple-weight", type=float, default=0.0,
+                   help="weight of the ripple-damping loss: W * relu(g - (1 - kappa)), g the raw network's one-step "
+                        "gain on a planted near-grid-scale meridional wave (the mode behind the 10-13-year runaway)")
+    p.add_argument("--ripple-kappa", type=float, default=0.01, help="required damping per step of the planted wave")
+    p.add_argument("--ripple-amp", type=float, default=0.05, help="planted amplitude, in units of each channel's std")
+    p.add_argument("--ripple-periods", default="2.5,3.2", help="range of the planted meridional period (grid rows)")
     p.add_argument("--raw-bias-weight", type=float, default=0.0,
                    help="v9: penalize the network's raw (pre-corrector) global-mean T and water tendency bias per "
                         "level, averaged over the batch and members before squaring (0: off)")
@@ -274,6 +280,38 @@ def main():
             from torch.distributed.nn.functional import all_reduce
             b = all_reduce(b) / world
         return b.square().mean()
+
+    atm_idx = [i for i, nm in enumerate(PROG_NAMES) if nm.rsplit("_", 1)[0] in ("T", "U", "V", "specific_total_water")]
+    lat_t = torch.as_tensor(np.asarray(meta["lat"]), dtype=torch.float32, device=dev)
+    lon_t = torch.deg2rad(torch.as_tensor(np.asarray(meta["lon"]), dtype=torch.float32, device=dev))
+
+    def ripple_loss(x):
+        """Plant a random wave of meridional period P in [p0, p1] rows and zonal wavenumber 5-40 (tapered poleward
+        of 50 deg) in every level of T, U, V, water at amplitude ripple_amp * std; step the raw network (noise zero,
+        no jitter, no correctors) from x and x + delta in ONE batched forward, and return
+        (W * relu(g - (1 - kappa)), g) with g the gain of the next state projected on delta (normalized units)."""
+        B, H = x.shape[0], x.shape[-2]
+        p0, p1 = (float(v) for v in a.ripple_periods.split(","))
+        P = p0 + (p1 - p0) * torch.rand(B, 1, 1, device=dev)
+        k = torch.randint(5, 41, (B, 1, 1), device=dev).float()
+        ph = 2 * np.pi * torch.rand(B, 2, 1, 1, device=dev)
+        rows = torch.arange(H, device=dev, dtype=torch.float32)[None, :, None]
+        taper = torch.clamp((60.0 - lat_t.abs()) / 10.0, 0, 1)[None, :, None]
+        wave = torch.cos(2 * np.pi * rows / P + ph[:, 0]) * torch.cos(k * lon_t[None, None, :] + ph[:, 1]) * taper  # (B,H,W)
+        std = em.std[:, atm_idx]  # (1, 32, 1, 1) physical
+        delta = torch.zeros_like(x[:, :N_PROG])
+        delta[:, atm_idx] = a.ripple_amp * std * wave[:, None]
+        xx = torch.cat([x, torch.cat([x[:, :N_PROG] + delta, x[:, N_PROG:]], 1)], 0)
+        noise = None
+        if cfg.noise_dim:
+            noise = torch.zeros(2 * B, *em.net.sample_noise(1, dev).shape[1:], device=dev)
+        with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=dev.type == "cuda"):
+            d = fwd(em.normalize(xx), noise=noise)
+        nxt, _ = em.physical(xx, d)
+        resp = (nxt[B:] - nxt[:B])[:, atm_idx].float() / std  # normalized response of the next state
+        dn = delta[:, atm_idx] / std
+        g = (resp * dn * em.area_w).sum((1, 2, 3)) / (dn * dn * em.area_w).sum((1, 2, 3))
+        return a.ripple_weight * torch.relu(g - (1 - a.ripple_kappa)).mean(), g.detach().mean()
 
     def predict(x, ref=None, forcing_next=None):
         """physical (B, 39, H, W) -> (next prog physical, normalized output, ref dry mass).
@@ -438,6 +476,7 @@ def main():
             skip.n = max(done, 0) * a.batch  # resume where the epoch stopped instead of replaying its start
         elif done > 0:
             log(f"resuming a part-done epoch without a DistributedSampler: its order is not reproducible")
+        ripple_g = float("nan")
         for traj in dl:
             traj = traj.to(dev, non_blocking=True)
             n_this = a.n_steps
@@ -447,6 +486,10 @@ def main():
             loss = loss_fn(traj, n_this)
             opt.zero_grad(set_to_none=True)
             loss.backward()
+            if a.ripple_weight:  # its own forward/backward (DDP: one forward per backward); grads accumulate
+                rl, rg = ripple_loss(traj[:, 0, :N_ALL])
+                rl.backward()
+                ripple_g = float(rg)
             gn = torch.nn.utils.clip_grad_norm_(em.net.parameters(), 1.0)
             opt.step()
             sched.step()
@@ -462,7 +505,8 @@ def main():
             if step % 50 == 0:
                 dt = (time.time() - t0) / seen
                 log(f"ep {epoch} step {step} loss {loss.item():.4f} gnorm {gn.item():.3f} "
-                    f"lr {sched.get_last_lr()[0]:.2e} {dt:.3f}s/step")
+                    f"lr {sched.get_last_lr()[0]:.2e} {dt:.3f}s/step"
+                    + (f" ripple gain {ripple_g:.5f}" if a.ripple_weight else ""))
             if a.save_every_min and (time.time() - t_saved) / 60 > a.save_every_min:
                 save("latest.pt")
                 t_saved = time.time()
