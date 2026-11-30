@@ -155,30 +155,63 @@ setup lacks (a slab or dynamic ocean, CO₂ forcing), the closest equivalent is 
         rc = gf["reconstruction"]
         rows_ls = [[k, f(v["net_TOA_down_abs"]), f(v["FLUT_abs"], "{:.1f}"), f(v["top_of_atmos_upward_shortwave_flux_abs"], "{:.1f}"),
                     f(v["surface_precipitation_rate_abs"])] for k, v in ls.items()]
-        parts.append("<h2 id='gfmip'>SST Green's functions (GFMIP protocol): inconclusive at this size</h2>"
-                     f"<p>(Wu et al. 2025.) ±2 K SST patches (cos² over 10° × 40°) on a 10° × 40° grid of centres, run for "
-                     f"v9-fix against a control with a repeating 2001–2010 SST and sea-ice climatology. Of {gf['n_patches_run']} "
-                     f"patches run, {gf['n_patches']} lie over enough ice-free ocean to use. Each patch ran {gf['patch_years']} years "
-                     "warm and cool (GFMIP asks for 10), because under a repeating climatology v9-fix departs after 8 years "
-                     f"(the control's net TOA radiation jumps from about +1.6 to +4 and +9 W/m² in years 9–10). Interannual "
-                     f"standard deviation of global net TOA radiation: {gf['sigma_N']:.2f} W/m², giving a noise level of "
-                     f"{gf['sigma_avg_W_m2_K']:.0f} W m⁻² K⁻¹ for the averaged sensitivity (Wu et al. eq. 5; theirs is ~3).</p>"
-                     + img("gfmip_sensitivity.png", "GFMIP sensitivity maps") + img("gfmip_examples.png", "example patch responses")
-                     + f"<p><b>The experiment is underpowered.</b> Only {gf['frac_significant_avg']:.0%} of patches exceed twice the "
-                       f"noise, warm and cool estimates correlate only {gf['warm_cool_corr']:.2f}, and the reconstruction of E3SM's "
-                       f"2000–2014 annual net TOA anomalies from E3SM's own SST anomalies fails (correlation {rc['corr_with_E3SM']:+.2f}, "
-                       f"standard deviation {rc['std_recon']:.2f} vs {rc['std_target']:.2f} W/m²). The patches do act on the model "
-                       "(inside a tropical patch the local net TOA response is ~1.5 W/m² per 2 K, 3–4 times the same-size "
-                       "response far away), but weakly. Two reasons to expect a weak signal here that need not reflect the "
-                       "emulator's physics: the patches' mean ocean SST change is 0.0034 A, against ~0.008 A in Wu et al., so "
-                       "the patch footprint may be half what GFMIP intends; and 5-year runs carry twice the noise of GFMIP's 10.</p>"
-                     + "<p><b>The E3SM reference that does exist</b> says the emulators' sensitivity to SST is right where SST "
-                       "anomalies are large-scale: the regression of local monthly anomalies on local SST anomalies over the warm "
-                       "tropical ocean (mean |slope| per K), E3SM's AMIP run against each emulator's free run over 2000–2009:</p>"
-                     + _table(["source", "net TOA (W m⁻² K⁻¹)", "FLUT", "reflected SW", "precipitation (mm/day/K)"], rows_ls)
-                     + "<p>A conclusive Green's-function test needs a model that stays stable for 20+ years under a repeating "
-                       "climatology (v10 now does), the GFMIP patch shape verified against Bloch-Johnson et al. (2024), and "
-                       "10-year patches: ~60 GPU-hours. That rerun with v10 is the next step.</p>" + img("gfmip_reconstruction.png", "historical reconstruction"))
+        v10g = gf.get("official_patches")
+        if v10g:
+            off_note = ""
+            cb = SRC.parent.parent / "gfmip" / "v10" / "control-b8.npz"
+            if cb.exists():
+                c8 = np.load(cb)["annual"][1:].mean()
+                off_note = (f" An 8-member control run in one batch averages {c8:.2f} W/m² (the 1-member control "
+                            f"{gf['control_N']:.2f}), so the offset is {'a batch-size artifact' if abs(c8 - gf['control_N']) > 0.08 else 'not a batch-size artifact but a response shared by warm and cool patches'}.")
+            parts.append("<h2 id='gfmip'>SST Green's functions (GFMIP protocol)</h2>"
+                         f"<p>(Wu et al. 2025; Bloch-Johnson et al. 2024.) The official GFMIP patches from gfmip.org: "
+                         f"{gf['n_patches_run']} patches of ±2 K at the centre, cos² to zero at ±10° latitude and ±40° longitude "
+                         "(wider spacing toward the poles, alternate rows offset), as monthly anomaly fields, on top of a "
+                         "repeating 2001–2010 SST and sea-ice climatology (GFMIP's control uses 1971–2020; our data start in "
+                         f"1980). v10 ran a {gf['control_years'] + 1}-year control and 10-year warm and cool runs of every patch "
+                         f"(first year dropped as spin-up: {gf['control_years']} and {gf['patch_years']} years). {gf['n_patches']} "
+                         f"patches lie over enough ice-free ocean to use; their median ocean-mean ΔSST is {gf['median_mean_dsst_per_K']:.4f} A "
+                         f"(the full-ocean tropical patches 0.016 A). Interannual standard deviation of global net TOA radiation "
+                         f"{gf['sigma_N']:.2f} W/m² (Wu et al.: ~0.2), giving a noise level of {gf['sigma_avg_W_m2_K']:.1f} W m⁻² K⁻¹ for "
+                         "the averaged sensitivity (theirs ~3). This is the properly sized experiment the stability fix made possible.</p>"
+                         + img("gfmip_sensitivity.png", "GFMIP sensitivity maps") + img("gfmip_examples.png", "example patch responses")
+                         + f"<p><b>Results.</b> {gf['frac_significant_avg']:.0%} of patches have an averaged sensitivity beyond twice the "
+                           "noise. The historical check, rebuilding E3SM's 2000–2015 annual net TOA anomalies from E3SM's own SST anomalies "
+                           f"with v10's Green's functions, correlates {rc['corr_with_E3SM']:+.2f} with the target, with standard deviation "
+                           f"{rc['std_recon']:.2f} against {rc['std_target']:.2f} W/m² (ACE2-EAMv3 in Wu et al.: 0.32 against 0.50). "
+                           "<b>One caveat:</b> the warm-only and cool-only maps are anti-correlated "
+                           f"({gf['warm_cool_corr']:+.2f}) because every patch run, warm or cool, averages ~0.16 W/m² below the control, "
+                           "a common offset that one-sided estimates divide by ±ΔSST; the averaged map (warm minus cool), which Wu et al. "
+                           "also prefer, cancels it." + off_note + "</p>"
+                         + "<p><b>The E3SM reference</b> for the local response to SST anomalies (regression of monthly anomalies on local "
+                           "SST over the warm tropical ocean, mean |slope| per K, E3SM's AMIP run against each emulator's 2000–2009 free run):</p>"
+                         + _table(["source", "net TOA (W m⁻² K⁻¹)", "FLUT", "reflected SW", "precipitation (mm/day/K)"], rows_ls)
+                         + img("gfmip_reconstruction.png", "historical reconstruction"))
+        else:
+            parts.append("<h2 id='gfmip'>SST Green's functions (GFMIP protocol): inconclusive at this size</h2>"
+                         f"<p>(Wu et al. 2025.) ±2 K SST patches (cos² over 10° × 40°) on a 10° × 40° grid of centres, run for "
+                         f"v9-fix against a control with a repeating 2001–2010 SST and sea-ice climatology. Of {gf['n_patches_run']} "
+                         f"patches run, {gf['n_patches']} lie over enough ice-free ocean to use. Each patch ran {gf['patch_years']} years "
+                         "warm and cool (GFMIP asks for 10), because under a repeating climatology v9-fix departs after 8 years "
+                         f"(the control's net TOA radiation jumps from about +1.6 to +4 and +9 W/m² in years 9–10). Interannual "
+                         f"standard deviation of global net TOA radiation: {gf['sigma_N']:.2f} W/m², giving a noise level of "
+                         f"{gf['sigma_avg_W_m2_K']:.0f} W m⁻² K⁻¹ for the averaged sensitivity (Wu et al. eq. 5; theirs is ~3).</p>"
+                         + img("gfmip_sensitivity.png", "GFMIP sensitivity maps") + img("gfmip_examples.png", "example patch responses")
+                         + f"<p><b>The experiment is underpowered.</b> Only {gf['frac_significant_avg']:.0%} of patches exceed twice the "
+                           f"noise, warm and cool estimates correlate only {gf['warm_cool_corr']:.2f}, and the reconstruction of E3SM's "
+                           f"2000–2014 annual net TOA anomalies from E3SM's own SST anomalies fails (correlation {rc['corr_with_E3SM']:+.2f}, "
+                           f"standard deviation {rc['std_recon']:.2f} vs {rc['std_target']:.2f} W/m²). The patches do act on the model "
+                           "(inside a tropical patch the local net TOA response is ~1.5 W/m² per 2 K, 3–4 times the same-size "
+                           "response far away), but weakly. Two reasons to expect a weak signal here that need not reflect the "
+                           "emulator's physics: the patches' mean ocean SST change is 0.0034 A, against ~0.008 A in Wu et al., so "
+                           "the patch footprint may be half what GFMIP intends; and 5-year runs carry twice the noise of GFMIP's 10.</p>"
+                         + "<p><b>The E3SM reference that does exist</b> says the emulators' sensitivity to SST is right where SST "
+                           "anomalies are large-scale: the regression of local monthly anomalies on local SST anomalies over the warm "
+                           "tropical ocean (mean |slope| per K), E3SM's AMIP run against each emulator's free run over 2000–2009:</p>"
+                         + _table(["source", "net TOA (W m⁻² K⁻¹)", "FLUT", "reflected SW", "precipitation (mm/day/K)"], rows_ls)
+                         + "<p>A conclusive Green's-function test needs a model that stays stable for 20+ years under a repeating "
+                           "climatology (v10 now does), the GFMIP patch shape verified against Bloch-Johnson et al. (2024), and "
+                           "10-year patches: ~60 GPU-hours. That rerun with v10 is the next step.</p>" + img("gfmip_reconstruction.png", "historical reconstruction"))
     st = s.get("stability")
     gate = json.loads((SRC / "gate.json").read_text()) if (SRC / "gate.json").exists() else {}
     scr = json.loads((SRC / "mode_screen.json").read_text()) if (SRC / "mode_screen.json").exists() else {}

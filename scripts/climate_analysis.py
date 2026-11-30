@@ -582,6 +582,8 @@ def main():
         ax.plot(yy, tgt, color=COL["E3SM"], lw=2, label="E3SM AMIP (target)")
         ax.plot(yy, recon - recon.mean(), color=COL[glab], lw=1.6, ls="--", label=f"{glab} Green's functions × E3SM SST")
         for m, e in emuN.items():
+            if m != glab:  # only the model whose Green's functions are shown (the others drift late in the decade)
+                continue
             ax.plot(yy[:len(e)], e - e.mean(), color=COL[m], lw=1, alpha=0.7, label=f"{m} AMIP free run (2000-2009)")
         ax.set_ylabel("net TOA anomaly (W/m²)"); ax.legend(frameon=False, fontsize=8)
         fig.savefig(out / "gfmip_reconstruction.png"); plt.close(fig)
