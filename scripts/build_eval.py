@@ -260,6 +260,30 @@ setup lacks (a slab or dynamic ocean, CO₂ forcing), the closest equivalent is 
                      + _table(["model", "years run", "T_7, first 5 years (K)", "year T_7 first departs by > 2 K", "T_7 at the end (K)"], rows)
                      + ("<p>Global T_3 error (K) by year of the 2000–2015 free runs (seed 0):</p>"
                         + _table(["model"] + [str(y) for y in yrs], rows2) if rows2 else ""))
+    # multi-decadal runs with real forcing (scripts/multidecade.py)
+    mdp = SRC / "multidecade.json"
+    if mdp.exists() and st:
+        md = json.loads(mdp.read_text())
+        rows_m = []
+        for c, v in md["vars"].items():
+            rows_m.append([v["label"], f"{np.mean(v['bias']):+.3g}", f"{min(v['corr']):.2f}–{max(v['corr']):.2f}",
+                           f"{v['trend_e3sm']:+.3f}", f"{min(v['trend_emu']):+.3f} to {max(v['trend_emu']):+.3f}",
+                           f"{max(v['max_abs_err']):.3g}"])
+        si = max(i for i, x in enumerate(parts) if "<h2 id='stability'" in x)
+        y0, y1 = md["years"]
+        parts[si] += (f"<h3 id='multidecade'>Multi-decadal runs with real forcing ({y0}–{y1})</h3>"
+                      f"<p>Three v10 free runs from January {y0} through 2015 with the true SST, sea ice and solar forcing "
+                      f"({md['n_seeds']} seeds; E3SM accumulated alongside; {y1 - y0 + 1} complete years; 1980–2009 are training "
+                      "years, 2010 onwards blind). No drift in any seed: near-surface temperature stays within a few tenths of a "
+                      "kelvin of E3SM's every year and follows its interannual variability (El Niño years, 1998, 2010). What the "
+                      "emulator misses is forcing it is never given: the model top in E3SM warms after the El Chichón (1982) and "
+                      "Pinatubo (1991) eruptions and cools steadily under rising CO₂, and its surface cools after Pinatubo; "
+                      "stratospheric aerosols and CO₂ are not inputs of this emulator (ACE2 adds CO₂), so v10 reproduces only "
+                      "the SST-driven part of the warming trend (about 60% near the surface) and none of the stratospheric signal.</p>"
+                      + img("multidecade.png", "multi-decadal runs")
+                      + _table(["annual global mean", "bias (mean of seeds)", "correlation with E3SM", "trend per decade, E3SM",
+                                "trend per decade, v10", "largest annual error"], rows_m))
+
     # unaccounted-heating sensitivity (analysis-heat/: WITH_HEATING_ARM=1 climate_analysis.py --out .../analysis-heat)
     hs_p = SRC.parent / "analysis-heat" / "summary.json"
     if hs_p.exists() and st:

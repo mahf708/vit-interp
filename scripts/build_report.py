@@ -1975,6 +1975,9 @@ def status_section(summ: list[dict]) -> str:
         "<b>Emergent dynamics:</b> without being told any physics, the emulator reproduces the slow, balanced atmosphere "
         "(a Matsuno–Gill response, geostrophic adjustment, Kelvin waves, baroclinic structure) and damps fast unbalanced "
         "motion. <a href='#emergent'>Emergent dynamics</a>",
+        "<b>Multi-decadal runs with real forcing (1980–2015, 3 seeds):</b> no drift, near-surface temperature within a "
+        "few tenths of a kelvin of E3SM every year; the trend misses the CO₂ and volcanic signals the emulator is not given. "
+        "<a href='evaluation.html#multidecade'>Multi-decadal runs</a>",
         "<b>Circuits and laws:</b> Rossby-wave behaviour and its LAWFUL circuit, edge-attribution circuits for jet-level "
         "wind, and what v8's vertical heads carry between levels. <a href='#rossby'>Rossby waves</a> · "
         "<a href='#circuits'>Circuits</a> · <a href='#inside-v8'>Inside v8</a>",
@@ -1989,7 +1992,6 @@ def status_section(summ: list[dict]) -> str:
     prog = [
         "<b>SST Green's functions with v10</b> (GFMIP protocol, official patches, 20-year control, 10-year patches)",
         "<b>v10-net</b>: a fine-tune that teaches the network itself to damp the ripple, so it is stable without the dissipation",
-        "<b>36-year runs over 1980–2015</b> with real forcing (3 seeds, E3SM alongside)",
         "<b>Retraining with the corrected unaccounted heating</b> (E3SM's residual is 0.9 W/m², not the 0.6 used so far)",
     ]
     return ("<h2 id='status'>Where things stand</h2>" + cards
