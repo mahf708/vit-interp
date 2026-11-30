@@ -32,8 +32,9 @@ def plant(lat, lon, period, s=20, amp=1.0):
     return (amp * np.cos(2 * np.pi * i / period) * taper)[:, None] * np.cos(np.deg2rad(s * lon))[None, :]
 
 
-def gain(em, xs, var, d, offsets, hooks=None):
-    """Mean over states and jitter offsets of the projected one-step gain for a plant d in var_0..var_7."""
+def gain(em, xs, var, d, offsets, hooks=None, noise_draws=0):
+    """Mean over states and jitter offsets of the projected one-step gain for a plant d in var_0..var_7.
+    noise_draws > 0: the stochastic model's noise switched on, the same draw for x + d and x - d, averaged over draws."""
     dt = torch.as_tensor(d, dtype=torch.float32, device=xs[0].device)
     chans = [pg.ch(f"{var}_{k}") for k in range(8)]
     num, den = 0.0, 0.0
@@ -45,12 +46,14 @@ def gain(em, xs, var, d, offsets, hooks=None):
         for oy, ox in offsets:
             sh = lambda z: PatchJitter._shift(z, oy, ox)  # noqa: E731
             un = lambda z: PatchJitter._unshift(z, oy, ox)  # noqa: E731
-            a, _ = pg.step(em, sh(xp), hooks=hooks)
-            b, _ = pg.step(em, sh(xm), hooks=hooks)
-            r = 0.5 * un(a - b)[0]
-            for c in chans:
-                num += float((r[c] * dt).sum())
-                den += float((dt * dt).sum())
+            for k in range(max(1, noise_draws)):
+                nz = em.net.sample_noise(1, x.device) if noise_draws else None
+                a, _ = pg.step(em, sh(xp), hooks=hooks, noise=nz)
+                b, _ = pg.step(em, sh(xm), hooks=hooks, noise=nz)
+                r = 0.5 * un(a - b)[0]
+                for c in chans:
+                    num += float((r[c] * dt).sum())
+                    den += float((dt * dt).sum())
     return num / den
 
 
@@ -64,6 +67,8 @@ def main():
     p.add_argument("--var", default="V")
     p.add_argument("--n-states", type=int, default=8)
     p.add_argument("--n-offsets", type=int, default=16)
+    p.add_argument("--noise-draws", type=int, default=0, help="> 0: stochastic noise on (same draw for the pair)")
+    p.add_argument("--amps", default="", help="sweep the plant amplitude instead (comma list, at --period): nonlinearity")
     a = p.parse_args()
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     em, _ = pg.load(a.ckpt)
@@ -80,10 +85,16 @@ def main():
             cfg.embed_filter = filt
             res[label] = {}
             for P in PERIODS:
-                g = gain(em, xs, a.var, plant(lat, lon, P, amp=a.amp), offsets)
+                g = gain(em, xs, a.var, plant(lat, lon, P, amp=a.amp), offsets, noise_draws=a.noise_draws)
                 res[label][str(P)] = g
                 print(f"{label:18s} P={P:4.1f} rows  gain {g:.5f}", flush=True)
         cfg.embed_filter = orig
+        if a.amps:  # amplitude dependence at --period (normal embedding), noise as set
+            res["amps"] = {}
+            for am in (float(v) for v in a.amps.split(",")):
+                g = gain(em, xs, a.var, plant(lat, lon, a.period, amp=am), offsets, noise_draws=a.noise_draws)
+                res["amps"][str(am)] = g
+                print(f"amp {am:6.3f}  P={a.period} gain {g:.5f}", flush=True)
         (out / f"sweep-{a.var}.json").write_text(json.dumps(res, indent=1))
         import matplotlib
         matplotlib.use("Agg")

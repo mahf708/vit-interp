@@ -9,4 +9,4 @@
 #PBS -o logs/
 set -euo pipefail
 cd "${PBS_O_WORKDIR:-$HOME/vit-interp}"
-cd scripts && ../.venv/bin/python ripple_probe.py ${WHAT:-sweep} --ckpt "$CKPT" ${ARGS:-} --out /lcrc/globalscratch/ac.ngmahfouz/vit-interp/runs/v9-fix/lab/ripple
+cd scripts && ../.venv/bin/python ripple_probe.py ${WHAT:-sweep} --ckpt "$CKPT" ${ARGS:-} --out ${OUTDIR:-/lcrc/globalscratch/ac.ngmahfouz/vit-interp/runs/v9-fix/lab/ripple}
