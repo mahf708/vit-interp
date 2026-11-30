@@ -59,7 +59,10 @@ def gain(em, xs, var, d, offsets, hooks=None, noise_draws=0):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("what", choices=["sweep", "heads"])
+    p.add_argument("what", choices=["sweep", "heads", "mode"])
+    p.add_argument("--mode-src", default="/lcrc/globalscratch/ac.ngmahfouz/vit-interp/climate/v9fix-s0",
+                   help="mode: a climate_run dir with emu.npz and e3sm.npz; the grown ripple is read from it")
+    p.add_argument("--mode-month", type=int, default=90, help="mode: monthly index (90 = year 8 of a 2000 start)")
     p.add_argument("--ckpt", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--period", type=float, default=2.8)
@@ -78,6 +81,62 @@ def main():
     allo = [(oy, ox) for oy in range(4) for ox in range(4)]
     offsets = allo[:: max(1, 16 // a.n_offsets)]
     res: dict = {"var": a.var, "amp": a.amp, "n_states": a.n_states, "offsets": offsets}
+    if a.what == "mode":
+        # the ripple a free run actually grew: band-pass (2.6-3.05 rows, 60S-60N, zonal anomaly) the monthly-mean
+        # emulator-minus-E3SM difference of every T, U, V, water level, then plant it whole or one variable at a time
+        e = np.load(Path(a.mode_src) / "emu.npz")
+        t = np.load(Path(a.mode_src) / "e3sm.npz")
+        nm = list(e["names"])
+        diff = (e["monthly"][a.mode_month] - t["monthly"][a.mode_month]).astype(np.float64)
+        rows = np.where(np.abs(lat) <= 60)[0]
+        k = np.fft.rfftfreq(len(rows)) * len(rows)
+        per = len(rows) / np.maximum(k, 1e-9)
+        keep = ((per >= 2.6) & (per <= 3.05)).astype(float)
+        groups = {"T": [], "U": [], "V": [], "specific_total_water": []}
+        pat = {}
+        for v in groups:
+            for lv in range(8):
+                c = f"{v}_{lv}"
+                x = diff[nm.index(c)][rows]
+                x = x - x.mean(-1, keepdims=True)
+                f = np.fft.irfft(np.fft.rfft(x, axis=0) * keep[:, None], n=len(rows), axis=0)
+                full = np.zeros((len(lat), len(lon)))
+                full[rows] = f
+                pat[c] = full
+        std = em.std[0, :, 0, 0].cpu().numpy()
+        scale = a.amp / max(np.sqrt(np.mean(pat[f"V_{lv}"] ** 2)) for lv in range(8))  # V rms -> amp (m/s)
+        res["mode"] = {"src": a.mode_src, "month": a.mode_month, "scale": float(scale)}
+
+        def gain_multi(sel):
+            num = den = 0.0
+            per_var = {v: [0.0, 0.0] for v in groups}
+            for x in xs:
+                xp, xm = x.clone(), x.clone()
+                ds = {}
+                for c in pat:
+                    if c.rsplit("_", 1)[0] in sel:
+                        dtc = torch.as_tensor(pat[c] * scale, dtype=torch.float32, device=dev)
+                        ds[c] = dtc
+                        xp[0, pg.ch(c)] += dtc
+                        xm[0, pg.ch(c)] -= dtc
+                for oy, ox in offsets:
+                    an, _ = pg.step(em, PatchJitter._shift(xp, oy, ox))
+                    bn, _ = pg.step(em, PatchJitter._shift(xm, oy, ox))
+                    r = 0.5 * PatchJitter._unshift(an - bn, oy, ox)[0]
+                    for c, dtc in ds.items():
+                        sd = float(std[pg.ch(c)]) ** 2
+                        nu, de = float((r[pg.ch(c)] * dtc).sum()) / sd, float((dtc * dtc).sum()) / sd
+                        num += nu; den += de
+                        pv = per_var[c.rsplit("_", 1)[0]]; pv[0] += nu; pv[1] += de
+            return num / den, {v: (p_[0] / p_[1] if p_[1] else None) for v, p_ in per_var.items()}
+
+        for lab, sel in (("all four (the grown mode)", set(groups)), ("V only", {"V"}), ("T only", {"T"}),
+                         ("U only", {"U"}), ("water only", {"specific_total_water"}), ("U and V", {"U", "V"})):
+            g, pv = gain_multi(sel)
+            res["mode"][lab] = {"gain": g, "per_var": pv}
+            print(f"{lab:28s} gain {g:.5f}   per variable " + ", ".join(f"{v}: {x:.4f}" for v, x in pv.items() if x is not None), flush=True)
+        (out / "mode.json").write_text(json.dumps(res, indent=1))
+        return
     if a.what == "sweep":
         cfg = em.net.cfg
         orig = cfg.embed_filter

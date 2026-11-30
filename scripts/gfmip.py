@@ -111,8 +111,9 @@ def run(a):
         patches = [(float(op["phi0"][i]), float(op["theta0"][i]), None) for i in range(len(op["names"]))]
     else:
         patches = patch_list(lat, lon, ocean & icefree)
-    if a.control:
-        sel, dsst = [("control", 0, 0)], np.zeros((1, 1, 180, 360), np.float32)
+    if a.control:  # --control-batch n: n independent control members in one batch (batch-size check)
+        nb = max(1, a.control_batch)
+        sel, dsst = [(f"control{i}", 0, 0) for i in range(nb)], np.zeros((nb, 1, 180, 360), np.float32)
     else:
         i0, i1 = (int(x) for x in a.patches.split("-"))
         idx = list(range(i0, min(i1 + 1, len(patches))))
@@ -172,7 +173,7 @@ def run(a):
         print(f"year {y + 1}/{a.years}: mean net TOA {float((acc / n).mean()):+.2f} W/m2 "
               f"({(time.time() - t0) / (y + 1):.0f} s/yr for {B} runs)", flush=True)
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
-    tag = "control" if a.control else f"{'warm' if a.sign > 0 else 'cool'}-{a.patches}"
+    tag = ("control" if a.control_batch <= 1 else f"control-b{a.control_batch}") if a.control else f"{'warm' if a.sign > 0 else 'cool'}-{a.patches}"
     np.savez(out / f"{tag}.npz", names=np.array([s[0] for s in sel]), phi0=np.array([s[1] for s in sel]),
              theta0=np.array([s[2] for s in sel]), annual=np.array(annual), tmap=(tmap / max(nmap, 1)).float().cpu().numpy(),
              mean_dsst=np.array([float((dsst[i].mean(0) * w * (ocean & icefree)).sum() / (w * (ocean & icefree)).sum())
@@ -192,6 +193,7 @@ def main():
     p.add_argument("--patches", default="0-15")
     p.add_argument("--sign", type=int, default=1)
     p.add_argument("--control", action="store_true")
+    p.add_argument("--control-batch", type=int, default=1)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out", required=True)
     a = p.parse_args()
