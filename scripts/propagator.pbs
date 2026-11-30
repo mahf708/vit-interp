@@ -1,0 +1,12 @@
+#!/bin/bash
+# qsub -v CKPT=v10,YEARS=2010 scripts/propagator.pbs
+#PBS -A E3SM
+#PBS -q backfill
+#PBS -N propag
+#PBS -l select=1:ngpus=1
+#PBS -l walltime=04:00:00
+#PBS -j oe
+#PBS -o logs/
+set -euo pipefail
+cd "${PBS_O_WORKDIR:-$HOME/vit-interp}"
+.venv/bin/python scripts/propagator.py --ckpt "${CKPT:-v10}" --years "$YEARS" ${ARGS:-} --out ${OUT:-/lcrc/globalscratch/ac.ngmahfouz/vit-interp/runs/v10-deep/propagator}

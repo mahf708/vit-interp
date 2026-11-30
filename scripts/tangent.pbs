@@ -1,0 +1,12 @@
+#!/bin/bash
+# qsub -v ARGS="eig --ckpt v10 --eps 0" scripts/tangent.pbs
+#PBS -A E3SM
+#PBS -q backfill
+#PBS -N tangent
+#PBS -l select=1:ngpus=1
+#PBS -l walltime=04:00:00
+#PBS -j oe
+#PBS -o logs/
+set -euo pipefail
+cd "${PBS_O_WORKDIR:-$HOME/vit-interp}"
+cd scripts && ../.venv/bin/python tangent.py $ARGS --out ${OUT:-/lcrc/globalscratch/ac.ngmahfouz/vit-interp/runs/v10-deep/tangent}
