@@ -91,7 +91,7 @@ def main():
         cfg.embed_filter = orig
         if a.amps:  # amplitude dependence at --period (normal embedding), noise as set
             res["amps"] = {}
-            for am in (float(v) for v in a.amps.split(",")):
+            for am in (float(v) for v in a.amps.replace("+", ",").split(",")):
                 g = gain(em, xs, a.var, plant(lat, lon, a.period, amp=am), offsets, noise_draws=a.noise_draws)
                 res["amps"][str(am)] = g
                 print(f"amp {am:6.3f}  P={a.period} gain {g:.5f}", flush=True)
