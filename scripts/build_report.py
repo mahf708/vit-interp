@@ -2005,6 +2005,10 @@ def status_section(summ: list[dict]) -> str:
 
 
 def build(out: Path) -> None:
+    from inside_v10 import inside_v10_section
+    wdp = RUNS / "v9-fix" / "lab" / "weight_diff.png"
+    if wdp.exists():
+        shutil.copy(wdp, out / "v10_weight_diff.png")
     out.mkdir(parents=True, exist_ok=True)
     summ = [version_page(v, out) for v in VERSIONS]
     evaluated = [(s["v"]["name"], s["eval"], PALETTE[i % len(PALETTE)], "-" if i < len(PALETTE) else (0, (4, 2)))
@@ -2032,7 +2036,7 @@ def build(out: Path) -> None:
            '<div><b>Start here</b><a href="#status">Where things stand</a><a href="evaluation.html">Evaluation vs E3SM</a></div>'
            '<div><b>Models</b><a href="#versions">Versions</a><a href="training.html">Training</a><a href="architecture.html">Architecture</a></div>'
            '<div><b>Interpretability</b><a href="#architecture">How we dissect it</a><a href="#rossby">Rossby waves</a>'
-           '<a href="#circuits">Circuits</a><a href="#inside-v8">Inside v8</a><a href="#emergent">Emergent dynamics</a></div>'
+           '<a href="#circuits">Circuits</a><a href="#inside-v8">Inside v8</a><a href="#emergent">Emergent dynamics</a><a href="#inside-v10">Inside v10</a></div>'
            '<div><b>History &amp; hands-on</b><a href="#history">How we got here</a><a href="#notebooks">Notebooks</a></div></nav>')
     body = f"""<h1>Inside a ViT emulator of E3SM</h1>
 <p class="lede">A close-to-vanilla Vision Transformer that steps E3SMv3 (1°, AMIP) forward 6 hours, built to be taken apart for the
@@ -2063,6 +2067,7 @@ with jitter and the seam filter; its multi-year runs with the state dissipation 
 {rossby_versions(out)}
 {inside_v8_section(out)}
 {emergent_section(out)}
+{inside_v10_section(out, _table, _img)}
 <p>The mechanism of the long-run instability (which wavelength the network amplifies, and which components write it) is on the
 <a href="evaluation.html#stability">evaluation page</a>.</p>
 <div class="part">Part III · How we got here</div>

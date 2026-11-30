@@ -1,0 +1,25 @@
+#!/bin/bash
+# Convert extra years (never used in training) into data-v2 without touching its stats or meta.
+#   qsub -v YEARS="1955 1960 1963 1965 1970 1975" scripts/prep_years.pbs
+#PBS -A E3SM
+#PBS -q backfill
+#PBS -N vit-prepy
+#PBS -l select=1:ngpus=1:ncpus=32:mem=400gb
+#PBS -l walltime=04:00:00
+#PBS -j oe
+#PBS -o logs/
+set -euo pipefail
+cd "${PBS_O_WORKDIR:-$HOME/vit-interp}"
+.venv/bin/python - <<'PY'
+import os
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+from vit_interp.data import ALL_NAMES, DIAG_NAMES, _prep_year
+out = "/lcrc/globalscratch/ac.ngmahfouz/vit-interp/data-v2"
+years = [int(y) for y in os.environ["YEARS"].split()]
+todo = [y for y in years if not (Path(out) / f"{y}.npy").exists()]
+with ProcessPoolExecutor(min(6, len(todo) or 1)) as ex:
+    for msg in ex.map(_prep_year, todo, [out] * len(todo), [32] * len(todo), [None] * len(todo), [ALL_NAMES + DIAG_NAMES] * len(todo)):
+        print(msg, flush=True)
+PY
+echo "$(date) done"
