@@ -158,11 +158,19 @@ setup lacks (a slab or dynamic ocean, CO₂ forcing), the closest equivalent is 
         v10g = gf.get("official_patches")
         if v10g:
             off_note = ""
-            cb = SRC.parent.parent / "gfmip" / "v10" / "control-b8.npz"
-            if cb.exists():
-                c8 = np.load(cb)["annual"][1:].mean()
-                off_note = (f" An 8-member control run in one batch averages {c8:.2f} W/m² (the 1-member control "
-                            f"{gf['control_N']:.2f}), so the offset is {'a batch-size artifact' if abs(c8 - gf['control_N']) > 0.08 else 'not a batch-size artifact but a response shared by warm and cool patches'}.")
+            gd10 = SRC.parent.parent / "gfmip"
+            cb = gd10 / "v10" / "control-b8.npz"
+            singles = [np.load(f)["annual"][1:10, 0].mean() for f in [gd10 / "v10" / "control.npz"]
+                       + [gd10 / f"v10-ctl-s{k}" / "control.npz" for k in (1, 2)] if f.exists()]
+            if cb.exists() and singles:
+                c8 = np.load(cb)["annual"][1:]
+                m8, sd8 = float(c8.mean()), float(c8.mean(0).std(ddof=1))
+                ms = float(np.mean(singles))
+                z = (ms - m8) / (sd8 * np.sqrt(1 / len(singles) + 1 / c8.shape[1]))
+                off_note = (f" Is the offset real or an artifact of running 8 members per batch? {len(singles)} one-member "
+                            f"controls average {ms:.2f} W/m² (years 2–10) and one 8-member control {m8:.2f} (its members "
+                            f"{c8.mean(0).min():.2f}–{c8.mean(0).max():.2f}): a {ms - m8:.2f} W/m² difference at "
+                            f"{z:.1f} standard errors, suggestive of a batch-size effect but not conclusive.")
             parts.append("<h2 id='gfmip'>SST Green's functions (GFMIP protocol)</h2>"
                          f"<p>(Wu et al. 2025; Bloch-Johnson et al. 2024.) The official GFMIP patches from gfmip.org: "
                          f"{gf['n_patches_run']} patches of ±2 K at the centre, cos² to zero at ±10° latitude and ±40° longitude "
