@@ -8,4 +8,4 @@
 #PBS -o logs/
 set -euo pipefail
 cd "${PBS_O_WORKDIR:-$HOME/vit-interp}"
-VIT_INTERP_DATA=/lcrc/globalscratch/ac.ngmahfouz/vit-interp/data-v2 .venv/bin/python scripts/wave_localize.py --ckpt "${CKPT:-v10}" --years "$(echo ${YEARS:-1965 1975} | tr " " ",")" ${ARGS:-} --out /lcrc/globalscratch/ac.ngmahfouz/vit-interp/runs/v10-deep/localize
+PYTORCH_ALLOC_CONF=expandable_segments:True VIT_INTERP_DATA=/lcrc/globalscratch/ac.ngmahfouz/vit-interp/data-v2 .venv/bin/python scripts/wave_localize.py --ckpt "${CKPT:-v10}" --years "$(echo ${YEARS:-1965 1975} | tr " " ",")" ${ARGS:-} --out /lcrc/globalscratch/ac.ngmahfouz/vit-interp/runs/v10-deep/localize
