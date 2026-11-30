@@ -915,6 +915,11 @@ def analysis_sections(out: Path, release: dict) -> str:
                  _fmt(r["M_doppler"])] for r in ross]
         parts.append(
             "<h2 id='rossby'>Do Rossby waves emerge? (LAWFUL)</h2>"
+            "<p class='card'><b>Read with the <a href='#deep'>deeper study</a>:</b> measured on never-used years, E3SM's own "
+            "waves do not follow the Rossby–Haurwitz law as configured here (they propagate westward 2–4× faster relative to "
+            "the flow), and the planted three-level wave used below is unbalanced and mostly adjusts. The emulator matches "
+            "E3SM's natural-wave propagation to 1–2.5%. The scores in this section measure the response to the plant, not "
+            "whether the emulator's waves are right.</p>"
             "<p>A small, geostrophically balanced, non-divergent wave of zonal wavenumber s = 2–14 is planted on 8 real "
             "2010 states; the model takes one step; the wave's frequency is read off its response and compared with "
             "barotropic theory, ω − kŪ = −βk/(k²+l²).</p>" + _img("rossby.png", "Rossby dispersion")
@@ -1981,6 +1986,10 @@ def status_section(summ: list[dict]) -> str:
         "<b>SST Green's functions (GFMIP, official patches):</b> v10 is stable long enough for the full protocol; its "
         "sensitivity map has E3SMv3's large-scale pattern (warm pool negative, cool subtropics positive), and it rebuilds "
         "E3SM's historical radiation anomalies with correlation 0.45. <a href='evaluation.html#gfmip'>GFMIP</a>",
+        "<b>Right for the right reasons (pre-registered, 8 of 8 predictions passed):</b> on never-used years v10 propagates "
+        "E3SM's waves to 1–2.5%, while the textbook Rossby law used by LAWFUL is off by 2–4×; the runaway is the leading "
+        "mode of the exact tangent-linear step (growth within 25% of the free runs), written by the first two MLPs and damped "
+        "by head L6H1. <a href='#deep'>Deeper study</a>",
         "<b>Circuits and laws:</b> Rossby-wave behaviour and its LAWFUL circuit, edge-attribution circuits for jet-level "
         "wind, and what v8's vertical heads carry between levels. <a href='#rossby'>Rossby waves</a> · "
         "<a href='#circuits'>Circuits</a> · <a href='#inside-v8'>Inside v8</a>",
@@ -2005,6 +2014,7 @@ def status_section(summ: list[dict]) -> str:
 
 
 def build(out: Path) -> None:
+    from deep_study import deep_section
     from inside_v10 import inside_v10_section
     wdp = RUNS / "v9-fix" / "lab" / "weight_diff.png"
     if wdp.exists():
@@ -2036,7 +2046,7 @@ def build(out: Path) -> None:
            '<div><b>Start here</b><a href="#status">Where things stand</a><a href="evaluation.html">Evaluation vs E3SM</a></div>'
            '<div><b>Models</b><a href="#versions">Versions</a><a href="training.html">Training</a><a href="architecture.html">Architecture</a></div>'
            '<div><b>Interpretability</b><a href="#architecture">How we dissect it</a><a href="#rossby">Rossby waves</a>'
-           '<a href="#circuits">Circuits</a><a href="#inside-v8">Inside v8</a><a href="#emergent">Emergent dynamics</a><a href="#inside-v10">Inside v10</a></div>'
+           '<a href="#circuits">Circuits</a><a href="#inside-v8">Inside v8</a><a href="#emergent">Emergent dynamics</a><a href="#inside-v10">Inside v10</a><a href="#deep">Deeper: right for the right reasons?</a></div>'
            '<div><b>History &amp; hands-on</b><a href="#history">How we got here</a><a href="#notebooks">Notebooks</a></div></nav>')
     body = f"""<h1>Inside a ViT emulator of E3SM</h1>
 <p class="lede">A close-to-vanilla Vision Transformer that steps E3SMv3 (1°, AMIP) forward 6 hours, built to be taken apart for the
@@ -2068,6 +2078,7 @@ with jitter and the seam filter; its multi-year runs with the state dissipation 
 {inside_v8_section(out)}
 {emergent_section(out)}
 {inside_v10_section(out, _table, _img)}
+{deep_section(out, _table, _img)}
 <p>The mechanism of the long-run instability (which wavelength the network amplifies, and which components write it) is on the
 <a href="evaluation.html#stability">evaluation page</a>.</p>
 <div class="part">Part III · How we got here</div>
