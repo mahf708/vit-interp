@@ -74,3 +74,12 @@ MLP's response gives +1.1e-6 (-99%), the layer-1 MLP +2.5e-5 (-83%); the random 
 +1.50e-4 (0%: the clamp applies, but these heads barely respond to the band — per-cycle log growth differs by <2e-5).
 Not predicted, consistent with the one-step ablation: clamping head L6H1 raises the growth to +2.9e-4 (+93%) — L6H1
 damps the ripple.
+
+**Replication across checkpoints (not pre-registered).** The held-out propagator test repeated for v8 and v10-net:
+mean phase-rate error over all bands, s = 3-10: v10 0.0079, v8 0.0095, v10-net 0.0085 rad/day.
+
+**A3 localization (not pre-registered; the task asked to say plainly if the behaviour is not sparse).** Resample
+ablation of each of 56 components, propagator on 730 held-out pairs (1965, 1975): the increase of the phase-rate error
+correlates 0.92 with the increase of the one-step V_3 error. Wave propagation is distributed, not a sparse circuit.
+Above the damage trend: L0 MLP (+3.6 sd), L7H2, L6H1, L6H0, L6H4, L6H5 — the L0 MLP and L6H1 being the components that
+drive and damp the ripple.

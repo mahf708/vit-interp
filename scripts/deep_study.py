@@ -110,6 +110,33 @@ def fig_operator(out: Path) -> bool:
     return True
 
 
+def fig_localize(out: Path):
+    d = _j(D / "localize" / "wave_localize-v10.json")
+    if not d:
+        return None
+    V = d["variants"]
+    comps = [c for c in V if c != "intact"]
+    de = np.array([V[c]["d_err"] for c in comps]); dr = np.array([V[c]["d_rmse_rel"] for c in comps]) * 100
+    kind = ["MLP" if c.endswith("MLP") else ("vertical head" if int(c.split("H")[1]) >= 4 else "horizontal head") for c in comps]
+    fig, ax = plt.subplots(figsize=(7.5, 4.2))
+    for k, c in (("horizontal head", "#2a78d6"), ("vertical head", "#1baf7a"), ("MLP", "#e67e22")):
+        m = np.array([x == k for x in kind])
+        ax.scatter(dr[m], de[m], s=24, color=c, label=k)
+    fit = np.polyfit(dr, de, 1)
+    xx = np.linspace(0, dr.max(), 10)
+    ax.plot(xx, np.polyval(fit, xx), "--", color="#888", lw=1)
+    res = de - np.polyval(fit, dr)
+    for i in np.argsort(-np.abs(res))[:7]:
+        ax.annotate(comps[i], (dr[i], de[i]), fontsize=7.5, xytext=(3, 3), textcoords="offset points")
+    ax.set_xlabel("one-step V_3 error increase when resample-ablated (%)")
+    ax.set_ylabel("increase of the phase-rate error vs E3SM (rad/day)")
+    ax.set_title(f"which components carry wave propagation? r = {np.corrcoef(de, dr)[0, 1]:.2f}", fontsize=9.5)
+    ax.legend(frameon=False, fontsize=8)
+    fig.tight_layout(); fig.savefig(out / "deep_localize.png", dpi=130); plt.close(fig)
+    return {"r": float(np.corrcoef(de, dr)[0, 1]), "n_pairs": d["n_pairs"], "intact": V["intact"],
+            "top": [(comps[i], float(res[i] / res.std())) for i in np.argsort(-res)[:6]]}
+
+
 def deep_section(out: Path, table, img) -> str:
     a = fig_propagation(out)
     b = fig_operator(out)
@@ -163,9 +190,27 @@ def deep_section(out: Path, table, img) -> str:
               "MLPs carry the growth, two random heads carry none, and head L6H1 actively damps it. The training-time ripple "
               "loss (v10-net) halves the growth and shifts energy toward T but does not remove the mode.</p>"
             + img("deep_operator.png", "the instability as an operator")
+            + _loc_html(out, img)
             + "<p><b>What this does not show.</b> The tangent map is taken about E3SM's own states for 4 days of January 2010; "
               "free runs drift away from those states, so the agreement with the free-run growth rate (within 25%) is "
               "partly fortunate. The E3SM twin experiment, running EAMv3 itself from the same planted wave, is prepared "
               "(<code>scripts/e3sm_twin.py</code>, <code>docs/e3sm_twin_experiment.md</code>: ±perturbed initial "
               "conditions and a ready-to-run recipe) but needs a Chrysalis session, which this agent cannot open (Duo MFA). "
               "And one training seed: replication on an independently trained 3D model is still to do.</p>")
+
+
+def _loc_html(out, img):
+    L = fig_localize(out)
+    if not L:
+        return ""
+    top = ", ".join(f"{c} ({z:+.1f} sd)" for c, z in L["top"][:6])
+    return ("<h3>Which components carry wave propagation? Not a sparse circuit</h3>"
+            f"<p>Each of the 56 components (48 heads, 8 MLPs) resample-ablated in turn (its output replaced by its output on "
+            f"another state, which keeps activations on-distribution), and the propagator re-measured on {L['n_pairs']} "
+            "held-out pairs from 1965 and 1975 (<code>scripts/wave_localize.py</code>). The damage to wave propagation "
+            f"tracks the damage to the step as a whole (correlation {L['r']:.2f} across components): the emulator's correct "
+            "wave dynamics are a distributed property of the network, not a localizable circuit. Above that trend the "
+            f"most wave-specific components are {top}; the layer-0 MLP and head L6H1 are the same components that drive and "
+            "damp the ripple, consistent with the ripple being a side effect of the machinery that propagates resolved waves. "
+            "The block-6 vertical heads (L6H4, L6H5) barely affect the step's skill yet shift the phase.</p>"
+            + img("deep_localize.png", "wave-propagation localization"))
