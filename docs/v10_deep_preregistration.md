@@ -63,3 +63,14 @@ vs v10 +1.5e-4: ratio 0.45, predicted 0.65 within 2x), with a larger T share (0.
 energy, meridional period 2.78 rows; per-cycle growth still rising (1.5e-4 at cycle 300). Continued from that vector,
 +3.1e-4/step at cycle 126 of 600 with V share 0.84 (predicted window 1.9e-4-7.4e-4; free runs 3.7e-4). The advancing
 (finite-time Lyapunov) variant, 85 cycles from a random start, reached only 1.8e-5: not converged; not a test.
+
+**P1 — PASS (final).** Continued to 900 cycles (Floquet about 2010-01-01..05): the leading band mode grows at
++4.5e-4 per step (last cycle 4.63e-4; predicted window 1.9e-4-7.4e-4; free runs 3.7e-4, i.e. within 25%). Structure:
+99% of its (std-normalized) energy in V, meridional period 2.82 rows, mean zonal wavenumber 22 — the free-run ripple
+(period 2.8, zonal wavenumbers 18-30).
+
+**P5 — PASS.** Matched 300 cycles from the same start (baseline +1.50e-4/step at the last cycle): clamping the layer-0
+MLP's response gives +1.1e-6 (-99%), the layer-1 MLP +2.5e-5 (-83%); the random control (horizontal heads L3H0 + L5H2)
++1.50e-4 (0%: the clamp applies, but these heads barely respond to the band — per-cycle log growth differs by <2e-5).
+Not predicted, consistent with the one-step ablation: clamping head L6H1 raises the growth to +2.9e-4 (+93%) — L6H1
+damps the ripple.
