@@ -121,12 +121,12 @@ def transmission(em, out: Path) -> None:
 
 # -- 3. LAWFUL with head-type groups -----------------------------------------------------------
 
-def lawful(out: Path) -> None:
+def lawful(out: Path, ckpt: str = "v8") -> None:
     from exege.circuits import open_patchable
     from exege.laws import Rossby, deviations, measure, search
     from exege.laws.law import Envelope
 
-    system = open_patchable("v8", "vit-interp", year=2010)
+    system = open_patchable(ckpt, "vit-interp", year=2010)
     g = system.graph()
     vert = [f"a{i}.h{h}" for i in range(8) for h in (4, 5)]
     horiz = [f"a{i}.h{h}" for i in range(8) for h in range(4)]
@@ -160,10 +160,10 @@ def lawful(out: Path) -> None:
 
 # -- 4. a circuit for surface heating ----------------------------------------------------------
 
-def surface(out: Path) -> None:
+def surface(out: Path, ckpt: str = "v8") -> None:
     from exege.circuits import attribute, field_mean, open_patchable, prune
 
-    system = open_patchable("v8", "vit-interp", year=2010)
+    system = open_patchable(ckpt, "vit-interp", year=2010)
     g, grid = system.graph(), system.grid()
     rows = {}
     for label, t, (la, lo) in (("Tibetan Plateau, June", "2010-06-15T06", (32, 88)),
@@ -246,13 +246,14 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("study", choices=["heads", "transmission", "lawful", "surface", "errors"])
     p.add_argument("--out", required=True)
+    p.add_argument("--ckpt", default="v8", help="any 3D checkpoint (v8, v10, a path); the studies are the same")
     a = p.parse_args()
     out = Path(a.out)
     t0 = time.time()
     if a.study in ("lawful", "surface"):
-        (lawful if a.study == "lawful" else surface)(out)
+        (lawful if a.study == "lawful" else surface)(out, a.ckpt)
     else:
-        em, _ = pg.load("v8")
+        em, _ = pg.load(a.ckpt)
         {"heads": heads, "transmission": transmission, "errors": errors}[a.study](em, out)
     print(f"{a.study} done in {(time.time() - t0) / 60:.1f} min", flush=True)
 

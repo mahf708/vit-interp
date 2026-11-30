@@ -9,4 +9,4 @@
 #PBS -o logs/
 set -euo pipefail
 cd "${PBS_O_WORKDIR:-$HOME/vit-interp}"
-.venv/bin/python scripts/v8_lab.py "$STUDY" --out /lcrc/globalscratch/ac.ngmahfouz/vit-interp/runs/f3d-rope/lab
+.venv/bin/python scripts/v8_lab.py "$STUDY" --ckpt "${CKPT:-v8}" --out "${OUT:-/lcrc/globalscratch/ac.ngmahfouz/vit-interp/runs/f3d-rope/lab}"
