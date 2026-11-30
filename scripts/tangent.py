@@ -45,7 +45,7 @@ class Closed:
         self.sd = StateDissipation(lat, ATM, eps).to(dev) if eps else None
         self.filter_first = filter_first or bool(eps)
         self.noise = torch.zeros(1, em.cfg.n_tokens, em.cfg.noise_dim, device=dev) if em.cfg.noise_dim else None
-        self.clamp = [c for c in clamp.split(",") if c]
+        self.clamp = [c for c in clamp.replace("+", ",").split(",") if c]
         self.std = em.std[:, :N_PROG].to(dev)
 
     def _hooks(self, x_base_n, oy, ox):
@@ -99,7 +99,11 @@ class Closed:
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("what", choices=["eig"])
+    p.add_argument("what", choices=["eig", "power"])
+    p.add_argument("--cycles", type=int, default=24, help="power: monodromy applications")
+    p.add_argument("--advance", action="store_true",
+                   help="power: move the base trajectory on by one cycle each time (finite-time Lyapunov) instead of "
+                        "repeating the same 16 steps (Floquet)")
     p.add_argument("--ckpt", default="v10")
     p.add_argument("--eps", type=float, default=0.0)
     p.add_argument("--filter-first", action="store_true", help="seam filter before the correctors (always with --eps)")
@@ -123,11 +127,16 @@ def main():
     rows, keep = make_band(lat, a.pmin, a.pmax)
     rows, keep = rows.to(dev), keep.to(dev)
     cl = Closed(em, lat, a.eps, a.filter_first, dev, a.clamp)
-    tr = pg.truth(a.start, a.cycle, 2010, device=dev)[0]  # (cycle + 1, C, H, W)
-    jit = PatchJitter(em.cfg.patch, "cycle16")
-    offs = [jit.next_shift() for _ in range(a.start + a.cycle)][a.start:]
-    cl.ref = em.corrector.seed_dry_mass(tr[:1, :N_ALL]) if em.corrector is not None else None
-    hooks = [cl._hooks(em.normalize(tr[t:t + 1, :N_ALL]), *offs[t]) for t in range(a.cycle)]
+    state = {}
+
+    def setup(start):
+        tr = pg.truth(start, a.cycle, 2010, device=dev)[0]  # (cycle + 1, C, H, W)
+        jit = PatchJitter(em.cfg.patch, "cycle16")
+        offs = [jit.next_shift() for _ in range(start + a.cycle)][start:]
+        cl.ref = em.corrector.seed_dry_mass(tr[:1, :N_ALL]) if em.corrector is not None else None
+        state.update(tr=tr, offs=offs, hooks=[cl._hooks(em.normalize(tr[t:t + 1, :N_ALL]), *offs[t]) for t in range(a.cycle)])
+
+    setup(a.start)
     std = cl.std
     H, W = 180, 360
     shape = (len(ATM), len(rows), W)
@@ -153,6 +162,7 @@ def main():
         u = P(torch.tensor(np.asarray(vec).real.reshape(shape), dtype=torch.float32, device=dev))
         v = to_state(u)
         with sdpa_kernel(SDPBackend.MATH):
+            tr, offs, hooks = state["tr"], state["offs"], state["hooks"]
             for t in range(a.cycle):
                 base = tr[t:t + 1, :N_PROG]
                 f = lambda s, t=t: cl.step(s, tr[t:t + 1, N_PROG:N_ALL], tr[t + 1:t + 2, N_PROG:N_ALL], tr[t + 1:t + 2],
@@ -163,6 +173,48 @@ def main():
 
     n = int(np.prod(shape))
     t0 = time.time()
+
+    def describe(u):
+        e = (u ** 2).reshape(4, 8, -1).sum(-1)
+        f = np.abs(np.fft.rfft(u, axis=1)) ** 2
+        kk = np.arange(f.shape[1])
+        per = float(len(rows) / max((f.sum((0, 2)) * kk).sum() / f.sum(), 1e-9))
+        fz = np.abs(np.fft.rfft(u, axis=2)) ** 2
+        kz = float((fz.sum((0, 1)) * np.arange(fz.shape[2])).sum() / fz.sum())
+        return {"share_T_U_V_q": (e.sum(1) / e.sum()).tolist(), "level_profile": (e.sum(0) / e.sum()).tolist(),
+                "mean_meridional_period_rows": per, "mean_zonal_wavenumber": kz}
+
+    if a.what == "power":
+        # band-restricted power iteration on the monodromy (Floquet / finite-time Lyapunov estimate): the log-growth
+        # per cycle converges to the top growth rate even when eigenvalues cluster
+        rng = np.random.default_rng(0)
+        v = P(torch.tensor(rng.standard_normal(shape), dtype=torch.float32, device=dev)).reshape(-1).double().cpu().numpy()
+        v /= np.linalg.norm(v)
+        logs, descs = [], []
+        for c in range(a.cycles):
+            tc = time.time()
+            if a.advance and c:
+                setup((a.start + c * a.cycle) % (1440 - a.cycle))
+            w = matvec(v)
+            g = np.linalg.norm(w)
+            logs.append(float(np.log(g)))
+            v = w / g
+            descs.append(describe(v.reshape(shape)))
+            print(f"cycle {c + 1}: growth per step {np.exp(logs[-1] / a.cycle) - 1:+.3e}  "
+                  f"V share {descs[-1]['share_T_U_V_q'][2]:.3f}  ({time.time() - tc:.0f} s)", flush=True)
+        half = len(logs) // 2
+        rate = float(np.exp(np.mean(logs[half:]) / a.cycle) - 1)
+        se = float(np.std(logs[half:]) / np.sqrt(max(1, len(logs) - half)) / a.cycle)
+        out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
+        tag = a.tag or (f"power-{Path(str(a.ckpt)).stem}-eps{a.eps:g}" + ("-ff" if a.filter_first else "")
+                        + f"-s{a.start}" + ("-adv" if a.advance else "") + (f"-clamp{a.clamp}" if a.clamp else ""))
+        res = {"ckpt": a.ckpt, "eps": a.eps, "start": a.start, "cycle": a.cycle, "clamp": a.clamp, "band": [a.pmin, a.pmax],
+               "log_growth_per_cycle": logs, "growth_per_step": rate, "growth_per_step_se": se,
+               "final": descs[-1], "minutes": (time.time() - t0) / 60}
+        (out / f"{tag}.json").write_text(json.dumps(res, indent=1))
+        np.save(out / f"vec-{tag}.npy", v.reshape(shape).astype(np.float32))
+        print(f"growth per step (last half) {rate:+.3e} +- {se:.1e}; final structure {descs[-1]}", flush=True)
+        return
     v0 = P(torch.randn(shape, device=dev)).reshape(-1).double().cpu().numpy()
     op = LinearOperator((n, n), matvec=matvec, dtype=np.float64)
     vals, vecs = eigs(op, k=a.k, ncv=a.ncv, v0=v0, which="LM", tol=1e-4, maxiter=40)
