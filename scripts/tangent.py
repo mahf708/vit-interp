@@ -101,6 +101,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("what", choices=["eig", "power"])
     p.add_argument("--cycles", type=int, default=24, help="power: monodromy applications")
+    p.add_argument("--init", default="", help="power: start from a saved vector (vec-*.npy) to continue an iteration")
     p.add_argument("--advance", action="store_true",
                    help="power: move the base trajectory on by one cycle each time (finite-time Lyapunov) instead of "
                         "repeating the same 16 steps (Floquet)")
@@ -188,7 +189,8 @@ def main():
         # band-restricted power iteration on the monodromy (Floquet / finite-time Lyapunov estimate): the log-growth
         # per cycle converges to the top growth rate even when eigenvalues cluster
         rng = np.random.default_rng(0)
-        v = P(torch.tensor(rng.standard_normal(shape), dtype=torch.float32, device=dev)).reshape(-1).double().cpu().numpy()
+        v0n = np.load(a.init) if a.init else rng.standard_normal(shape)
+        v = P(torch.tensor(v0n, dtype=torch.float32, device=dev)).reshape(-1).double().cpu().numpy()
         v /= np.linalg.norm(v)
         logs, descs = [], []
         for c in range(a.cycles):
